@@ -75,7 +75,7 @@ cloudwatch_client = boto3.client('cloudwatch')
 # Configuration
 BUCKET_NAME = os.environ.get('S3_BUCKET_NAME', 'trufo-storage')
 FROM_EMAIL = os.environ.get('FROM_EMAIL', 'noreply@trufo.com')
-ENCRYPTION_KEY = os.environ.get('ENCRYPTION_KEY', 'default-key-change-in-production-32b')
+ENCRYPTION_KEY = os.environ.get('ENCRYPTION_KEY', '')
 SESSION_SIGNING_KEY = os.environ.get('SESSION_SIGNING_KEY', '')
 
 # AWS SES client
@@ -236,6 +236,9 @@ def track_metrics(event_type: str, **kwargs):
 
 def lambda_handler(event, context):
     """Main Lambda handler for Trufo API and web interface"""
+    if event.get('trufoTask') == 'cleanup':
+        return cleanup_expired_objects()
+
     print(f"Event: {json.dumps(event, indent=2)}")
 
     # Log headers for debugging Cloudflare routing
@@ -317,8 +320,6 @@ def lambda_handler(event, context):
             return send_email_validation(body)
         elif path == '/api/verify-code' and method == 'POST':
             return verify_email_code(body)
-        elif path == '/api/cleanup' and method == 'POST':
-            return cleanup_expired_objects(body)
         elif path == '/api/list-secrets' and method == 'POST':
             return list_user_secrets(body)
         elif path == '/api/send-magic-link' and method == 'POST':
@@ -413,6 +414,8 @@ def generate_object_secret(token: str, owner_email: str, created_at: int) -> str
     Inputs: token (random, per-object) + owner email + creation timestamp.
     The server key ensures it cannot be forged without server-side knowledge.
     """
+    if not ENCRYPTION_KEY:
+        raise RuntimeError('ENCRYPTION_KEY is not configured')
     message = f"{token}:{normalize_email(owner_email)}:{created_at}".encode()
     return hmac.new(ENCRYPTION_KEY.encode(), message, hashlib.sha256).hexdigest()
 
@@ -1298,15 +1301,8 @@ def send_email(to_email: str, subject: str, body: str):
         print(f"Failed to send email: {str(e)}")
         raise e
 
-def cleanup_expired_objects(body: Dict[str, Any]) -> Dict[str, Any]:
-    """Clean up expired objects from S3"""
-    # Simple authentication check for cleanup endpoint
-    cleanup_key = body.get('cleanup_key')
-    expected_key = f"{ENCRYPTION_KEY}cleanup"
-
-    if cleanup_key != expected_key:
-        return cors_response(403, {'error': 'Invalid cleanup key'})
-
+def cleanup_expired_objects() -> Dict[str, Any]:
+    """Clean up expired objects from S3; invoked only by the EventBridge schedule"""
     try:
         current_time = int(time.time() * 1000)
         deleted_count = 0

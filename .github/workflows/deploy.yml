@@ -76,7 +76,7 @@ jobs:
             PARAMS="$PARAMS SESEmailDomain=${{ secrets.SES_EMAIL_DOMAIN }}"
           fi
           if [ -n "${{ secrets.DOMAIN_NAME }}" ]; then
-            PARAMS="$PARAMS DomainName=${{ secrets.DOMAIN_NAME }} UseExternalDNS=true"
+            PARAMS="$PARAMS DomainName=${{ secrets.DOMAIN_NAME }} CertificateArn=${{ secrets.CERTIFICATE_ARN }} UseExternalDNS=true"
           fi
           sam deploy \
             --stack-name ${{ env.STACK_NAME }} \
