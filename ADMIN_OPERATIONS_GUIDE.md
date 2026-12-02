@@ -214,7 +214,7 @@ aws s3api list-objects-v2 --bucket trufo-storage-bucket \
 
 # Cleanup expired objects manually
 aws lambda invoke --function-name trufo-app-TrufoLambdaFunction-XXXXX \
-  --payload '{"httpMethod":"POST","path":"/api/cleanup"}' \
+  --cli-binary-format raw-in-base64-out --payload '{"trufoTask":"cleanup"}' \
   response.json
 ```
 
