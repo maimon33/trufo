@@ -5,10 +5,11 @@ import uuid
 import time
 import base64
 import hmac
+import html
 import secrets
 import mimetypes
 from datetime import datetime, timedelta
-from urllib.parse import parse_qs, unquote, urlencode
+from urllib.parse import parse_qs, unquote, urlencode, urlparse
 import os
 from typing import Dict, Any, Optional, Tuple, List
 
@@ -76,6 +77,7 @@ BUCKET_NAME = os.environ.get('S3_BUCKET_NAME', 'trufo-storage')
 FROM_EMAIL = os.environ.get('FROM_EMAIL', 'noreply@trufo.com')
 ENCRYPTION_KEY = os.environ.get('ENCRYPTION_KEY', '')
 SESSION_SIGNING_KEY = os.environ.get('SESSION_SIGNING_KEY', '')
+MAX_OTP_ATTEMPTS = 5
 
 # AWS SES client
 ses_client = boto3.client('ses')
@@ -686,7 +688,13 @@ def verify_email_code(body: Dict[str, Any]) -> Dict[str, Any]:
         delete_auth_record('otp', email_hash)
         return cors_response(400, {'error': 'Code expired'})
 
-    if stored_data['code'] != code:
+    if not hmac.compare_digest(str(stored_data['code']), str(code)):
+        attempts = stored_data.get('attempts', 0) + 1
+        if attempts >= MAX_OTP_ATTEMPTS:
+            delete_auth_record('otp', email_hash)
+            return cors_response(429, {'error': 'Too many attempts. Request a new code.'})
+        stored_data['attempts'] = attempts
+        put_auth_record('otp', email_hash, stored_data)
         return cors_response(400, {'error': 'Invalid code'})
 
     # Code verified, remove from storage
@@ -698,10 +706,20 @@ def verify_email_code(body: Dict[str, Any]) -> Dict[str, Any]:
         'session': generate_owner_session(normalized_email)
     })
 
+def safe_return_url(url: Any) -> str:
+    base = get_base_url()
+    if isinstance(url, str):
+        if url.startswith('/') and not url.startswith('//') and '\\' not in url:
+            return f"{base}{url}"
+        parsed = urlparse(url)
+        if parsed.scheme == 'https' and parsed.netloc == urlparse(base).netloc:
+            return url
+    return f"{base}/app/"
+
 def send_magic_link(body: Dict[str, Any]) -> Dict[str, Any]:
     """Send magic link for instant authentication"""
     email = body.get('email')
-    return_url = body.get('returnUrl', 'https://trufo.maimons.dev')
+    return_url = safe_return_url(body.get('returnUrl'))
 
     if not email:
         return cors_response(400, {'error': 'Email is required'})
@@ -744,7 +762,7 @@ If you didn't request this, you can safely ignore this email.
             <h2 style="color: #667eea;">Your Trufo sign-in link</h2>
             <p>Tap the button below to instantly access your Trufo account. You'll be brought straight back into the app.</p>
             <div style="text-align: center; margin: 30px 0;">
-                <a href="{magic_url}" target="_self"
+                <a href="{html.escape(magic_url)}" target="_self"
                    style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
                           color: white; text-decoration: none; padding: 15px 30px;
                           border-radius: 8px; display: inline-block; font-weight: bold;">
