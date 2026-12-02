@@ -1,0 +1,47 @@
+# AI_STATE
+
+## Purpose & stack
+- Serverless secret-sharing: owners create time-limited secrets (string/boolean/toggle) and share a link; viewers need no account.
+- Python 3.13 Lambda behind API Gateway (SAM), S3 + KMS storage, SES email, React/Vite PWA served by the same Lambda at `/app/`.
+- Companion Chrome extension lives in a separate repo: `maimon33/chrome-extensions` (`trufo/`).
+
+## Key files
+- `src/lambda_function.py` — every HTTP route, auth, storage, PWA static serving, scheduled cleanup entry point
+- `src/reports.py` — daily admin report Lambda (only deployed when `AdminEmail` is set)
+- `sam/template.yaml` — all infra; secrets come from Secrets Manager dynamic references
+- `pwa/src/lib/api.ts` — client contract for every API route
+- `tests/` — pytest + moto; CI `test` job gates `deploy`
+- `.github/workflows/deploy.yml` — push to `main` touching src/sam/pwa deploys to production
+
+## Conventions / decisions
+- Owner auth = 24h HMAC-signed `session` (no server state); endpoints take `{email, session}`.
+- Share-link secret = HMAC(`ENCRYPTION_KEY`, token:email:createdAt). Rotating `ENCRYPTION_KEY` invalidates every existing share link.
+- OTP / magic-link challenges are S3 objects under `auth/` (1-day lifecycle); OTP allows 5 wrong attempts.
+- Magic-link `returnUrl` must be same-origin (`get_base_url()`) or a relative path.
+- Server-rendered pages were removed; `/`, `/create`, `/manage`, `/access/*` redirect into `/app/`.
+- Cleanup is invoked by EventBridge with `{"trufoTask": "cleanup"}`; there is no HTTP cleanup route.
+- Content is base64 at app level, not encrypted; at-rest protection is SSE-KMS.
+- No debug logging of bodies/sessions/content; 500s never include `str(e)`.
+- Lambdas log to `/trufo/<stack>/api` and `/trufo/<stack>/daily-report` (30-day retention).
+- SAM is the only deployment path (Terraform/archive/local-dev removed).
+
+## Known issues
+- `sam validate --lint` flags pre-existing SES resources (`AWS::SES::Identity` type, ConfigurationSet properties); deploy would fail if `SES_EMAIL_DOMAIN` is set.
+- OTP attempt counter is read-modify-write on S3 (not atomic); no resend rate limit (`last_sent` is stored but unused).
+- `list_objects_v2` calls are not paginated (cleanup/listing see only the first 1000 keys).
+- TOTP code and recovery-code checks are not constant-time.
+- `get_base_url()` is hard-coded to `https://trufo.maimons.dev`.
+- CORS is `*` on all routes.
+- Old auto-created `/aws/lambda/...` log groups (no retention) are not managed by the stack.
+
+## Session Log
+
+### 2026-12-03 — Security fixes and cleanup (branch `security-fixes`)
+- Removed unauthenticated routes (`/api/user-objects`, `DELETE /api/objects`, `/api/toggle`, `/api/check-auth`, `/api/cleanup`) and dead helpers.
+- `ENCRYPTION_KEY` moved to a generated Secrets Manager secret; cert ARN and admin email no longer hard-coded (new CI secret `CERTIFICATE_ARN`).
+- Retired `templates.py` (XSS, broken auth) in favour of PWA redirects.
+- returnUrl allow-list, OTP attempt limit + constant-time compare, no body/secret logging, no error details to clients, log retention.
+- S3 lifecycle (noncurrent versions, `auth/`), Bucket Key, python3.13, scoped report-Lambda IAM.
+- Object limit/metrics use the session email; PWA create now sends `email` (was returning 401).
+- Added pytest suite and CI test gate.
+- Follow-up: deploying rotates `ENCRYPTION_KEY`, so all existing share links stop working; set `CERTIFICATE_ARN` secret before merging.
