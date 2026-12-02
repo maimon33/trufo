@@ -8,10 +8,9 @@ import hmac
 import secrets
 import mimetypes
 from datetime import datetime, timedelta
-from urllib.parse import parse_qs, unquote
+from urllib.parse import parse_qs, unquote, urlencode
 import os
 from typing import Dict, Any, Optional, Tuple, List
-from templates import serve_create_page, serve_access_page, serve_manage_page
 
 # PWA static files directory (populated at build time by CI)
 _PWA_DIR = os.path.join(os.path.dirname(__file__), 'pwa_static')
@@ -287,14 +286,13 @@ def lambda_handler(event, context):
         elif path.startswith('/app/'):
             return _serve_pwa(path[5:])  # strip '/app/' prefix
 
-        # Web interface routes
-        if path == '/' or path == '/create':
-            return cors_response(200, serve_create_page(), 'text/html')
+        if path in ('/', '/manage'):
+            return redirect_response('/app/')
+        elif path == '/create':
+            return redirect_response('/app/create')
         elif path.startswith('/access/'):
-            token = path.split('/access/')[1]
-            return cors_response(200, serve_access_page(token, query_params), 'text/html')
-        elif path == '/manage':
-            return cors_response(200, serve_manage_page(), 'text/html')
+            query = f"?{urlencode(query_params)}" if query_params else ''
+            return redirect_response(f"/app{path}{query}")
 
         # API routes
         elif path == '/api/objects' and method == 'POST':
@@ -355,6 +353,9 @@ def cors_response(status_code: int, data: Dict[str, Any], content_type: str = 'a
         'headers': headers,
         'body': body
     }
+
+def redirect_response(location: str) -> Dict[str, Any]:
+    return {'statusCode': 302, 'headers': {'Location': location}, 'body': ''}
 
 def normalize_email(email: str) -> str:
     """Normalize email address to prevent abuse"""
