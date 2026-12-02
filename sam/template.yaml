@@ -98,11 +98,22 @@ Resources:
         RestrictPublicBuckets: true
       VersioningConfiguration:
         Status: Enabled
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireNoncurrentVersions
+            Status: Enabled
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 1
+          - Id: ExpireAuthRecords
+            Status: Enabled
+            Prefix: auth/
+            ExpirationInDays: 1
       BucketEncryption:
         ServerSideEncryptionConfiguration:
           - ServerSideEncryptionByDefault:
               SSEAlgorithm: aws:kms
               KMSMasterKeyID: !GetAtt TrufoDataKey.Arn
+            BucketKeyEnabled: true
 
   TrufoDataKey:
     Type: AWS::KMS::Key
@@ -179,7 +190,6 @@ Resources:
                   - ses:SendRawEmail
                   - ses:GetSendQuota
                   - ses:GetSendStatistics
-                  - ses:VerifyDomainIdentity
                   - ses:GetIdentityVerificationAttributes
                 Resource: '*'
         - PolicyName: CloudWatchMetrics
@@ -197,7 +207,7 @@ Resources:
     Properties:
       CodeUri: ../src
       Handler: lambda_function.lambda_handler
-      Runtime: python3.9
+      Runtime: python3.13
       Timeout: 30
       MemorySize: 512
       Role: !GetAtt TrufoLambdaRole.Arn
@@ -377,7 +387,7 @@ Resources:
       FunctionName: !Sub '${AWS::StackName}-daily-report'
       CodeUri: ../src
       Handler: reports.daily_report_handler
-      Runtime: python3.9
+      Runtime: python3.13
       Timeout: 60
       MemorySize: 256
       LoggingConfig:
@@ -392,7 +402,10 @@ Resources:
           LAMBDA_FUNCTION_NAME: !Ref TrufoLambdaFunction
           API_GATEWAY_NAME: !Ref AWS::StackName
       Policies:
-        - arn:aws:iam::aws:policy/AmazonS3ReadOnlyAccess
+        - S3ReadPolicy:
+            BucketName: !Ref TrufoStorageBucket
+        - KMSDecryptPolicy:
+            KeyId: !Ref TrufoDataKey
         - arn:aws:iam::aws:policy/CloudWatchReadOnlyAccess
         - Version: '2012-10-17'
           Statement:
