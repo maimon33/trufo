@@ -52,6 +52,7 @@ export default function Create() {
         type,
         content: actualContent,
         ttlHours,
+        email: auth.email,
         ownerEmail: auth.email,
         ownerName: auth.email,
         session: auth.session,

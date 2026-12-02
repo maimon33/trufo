@@ -937,7 +937,7 @@ def create_object(body: Dict[str, Any]) -> Dict[str, Any]:
 
     # All security types require email authentication to CREATE
     # "None" just means no verification needed to ACCESS later
-    required_fields = ['name', 'type', 'content', 'ttlHours', 'ownerEmail']
+    required_fields = ['name', 'type', 'content', 'ttlHours']
 
     for field in required_fields:
         if field not in body:
@@ -951,7 +951,7 @@ def create_object(body: Dict[str, Any]) -> Dict[str, Any]:
 
     # Check user object count limit (30 per email)
     try:
-        user_objects_count = count_user_objects(body['ownerEmail'])
+        user_objects_count = count_user_objects(normalized_email)
         if user_objects_count >= 30:
             return cors_response(400, {'error': 'Maximum 30 objects per email address. Please delete some existing objects first.'})
     except Exception as e:
@@ -1054,7 +1054,7 @@ def create_object(body: Dict[str, Any]) -> Dict[str, Any]:
         # Track metrics for object creation
         content_size = len(str(body.get('content', '')).encode('utf-8'))
         track_metrics('ObjectCreated',
-                     email=body['ownerEmail'],
+                     email=normalized_email,
                      object_type=body['type'],
                      security_type=security_type,
                      content_size=content_size)
