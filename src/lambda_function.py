@@ -32,6 +32,10 @@ def _serve_pwa(file_path: str) -> Dict[str, Any]:
     if not os.path.abspath(full).startswith(os.path.abspath(_PWA_DIR)):
         return {'statusCode': 403, 'headers': {'Access-Control-Allow-Origin': '*'}, 'body': 'Forbidden'}
 
+    # A missing hashed asset means a stale page; answering with index.html would hide that.
+    if not os.path.isfile(full) and file_path.startswith('assets/'):
+        return {'statusCode': 404, 'headers': {'Content-Type': 'text/plain'}, 'body': 'Not found'}
+
     # SPA fallback: unknown paths serve index.html (client-side routing)
     if not os.path.isfile(full):
         full = os.path.join(_PWA_DIR, 'index.html')

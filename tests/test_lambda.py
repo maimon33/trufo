@@ -236,3 +236,8 @@ def test_listing_is_paginated(lf):
 def test_cors_is_limited_to_app_origin(lf):
     response, _ = call(lf, 'OPTIONS', '/api/objects')
     assert response['headers']['Access-Control-Allow-Origin'] == 'https://trufo.maimons.dev'
+
+
+def test_missing_pwa_asset_is_404_not_index(lf):
+    response, _ = call(lf, 'GET', '/app/assets/index-gone.js')
+    assert response['statusCode'] == 404
