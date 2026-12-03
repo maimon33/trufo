@@ -102,6 +102,16 @@ def test_otp_correct_code_returns_session(lf):
     assert lf.verify_user_auth({'email': 'a@example.com', 'session': data['session']})[0]
 
 
+def test_load_key_prefers_env_then_secrets_manager(lf, monkeypatch):
+    arn = lf.secretsmanager_client.create_secret(
+        Name='test-enc', SecretString=json.dumps({'encryptionKey': 'sm-value'}))['ARN']
+    monkeypatch.setenv('ARN_TEST', arn)
+    monkeypatch.delenv('DIRECT_TEST', raising=False)
+    assert lf._load_key('DIRECT_TEST', 'ARN_TEST', 'encryptionKey') == 'sm-value'
+    monkeypatch.setenv('DIRECT_TEST', 'direct-value')
+    assert lf._load_key('DIRECT_TEST', 'ARN_TEST', 'encryptionKey') == 'direct-value'
+
+
 def test_create_requires_session(lf):
     response, _ = call(lf, 'POST', '/api/objects', {'name': 'n', 'type': 'string', 'content': 'c', 'ttlHours': 1,
                                                      'email': 'a@example.com', 'session': 'forged.sig'})
