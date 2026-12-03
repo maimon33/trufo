@@ -89,6 +89,7 @@ jobs:
       - name: Deploy
         working-directory: sam
         run: |
+          set -o pipefail
           PARAMS="FromEmail=${{ secrets.FROM_EMAIL }} AdminEmail=${{ secrets.ADMIN_EMAIL }}"
           if [ -n "${{ secrets.SES_EMAIL_DOMAIN }}" ]; then
             PARAMS="$PARAMS SESEmailDomain=${{ secrets.SES_EMAIL_DOMAIN }}"
