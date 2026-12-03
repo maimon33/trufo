@@ -35,12 +35,6 @@
 
 ## Session Log
 
-### 2026-12-03 — Admin-report metering: count every outbound action (branch `security/admin-report-metering`)
-- Magic-link emails bypassed the metered `send_email` helper (direct SES call) → never counted. Now emit `track_metrics('EmailSent', email_type='magic_link')` on send.
-- `send_email` takes an explicit `email_type` (callers pass verification/approval_request/access_alert); subject-sniffing kept only as fallback.
-- `reports.py`: email breakdown now iterates `EMAIL_TYPES` (adds `approval_request`); `get_metrics_by_dimension` uses real emitted values — `OBJECT_TYPES=[string,boolean,toggle]` and generated `SECURITY_LABELS` (none + combos of notify/totp/approval), replacing stale `['string','file']`/`['none','notice','totp']`. Zero-count labels dropped so the breakdown stays tidy.
-- `ObjectToggled` metric is now emitted when a toggle flips on access (the report's "Objects Toggled" field was always 0).
-
 ### 2026-12-03 — Security fixes and cleanup (branch `security-fixes`)
 - Removed unauthenticated routes (`/api/user-objects`, `DELETE /api/objects`, `/api/toggle`, `/api/check-auth`, `/api/cleanup`) and dead helpers.
 - `ENCRYPTION_KEY` moved to a generated Secrets Manager secret; cert ARN and admin email no longer hard-coded (new CI secret `CERTIFICATE_ARN`).
