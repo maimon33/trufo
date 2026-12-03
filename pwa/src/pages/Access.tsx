@@ -3,6 +3,28 @@ import { useParams, useSearchParams, Link } from 'react-router-dom'
 import { api, ApiError } from '../lib/api'
 import type { AccessResult } from '../types'
 
+const CODE_PATTERN = /^(\d{6}|[A-Z0-9]{4}-?[A-Z0-9]{4})$/
+
+function CodeInput({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  return (
+    <div className="form-group">
+      <input
+        className="input input-otp"
+        placeholder="123456"
+        value={value}
+        onChange={e => onChange(e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 9))}
+        autoComplete="one-time-code"
+        autoCapitalize="characters"
+        autoFocus
+        maxLength={9}
+      />
+      <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.35rem', textAlign: 'center' }}>
+        6-digit code from your authenticator, or a backup code (XXXX-XXXX)
+      </div>
+    </div>
+  )
+}
+
 export default function Access() {
   const { token } = useParams<{ token: string }>()
   const [searchParams] = useSearchParams()
@@ -34,15 +56,16 @@ export default function Access() {
       setNeedsTotp(false)
     } catch (err) {
       const data = err instanceof ApiError ? err.data : {}
-      if (data.requiresTOTP) {
-        setNeedsTotp(true)
-        if (totp) setError(err instanceof Error ? err.message : 'Invalid code')
-      } else if (data.requiresApproval) {
+      if (data.requiresApproval) {
         localStorage.removeItem(requestKey)
+        setNeedsTotp(!!data.requiresTOTP)
         setApproval(prev => {
           if (prev === 'pending') setNotice('The request expired before the owner answered. You can ask again.')
           return 'ask'
         })
+      } else if (data.requiresTOTP) {
+        setNeedsTotp(true)
+        if (totp) setError(err instanceof Error ? err.message : 'Invalid code')
       } else if (data.denied) {
         localStorage.removeItem(requestKey)
         setApproval('denied')
@@ -67,7 +90,7 @@ export default function Access() {
     setError('')
     setNotice('')
     try {
-      const res = await api.requestAccess(token, secret)
+      const res = await api.requestAccess(token, secret, needsTotp ? totpCode : undefined)
       localStorage.setItem(requestKey, res.requestId)
       setApproval('pending')
     } catch (err) {
@@ -114,9 +137,12 @@ export default function Access() {
           <>
             {notice && <div className="alert alert-info">{notice}</div>}
             <p style={{ fontSize: '0.88rem', color: 'var(--text-muted)', marginBottom: '1rem', textAlign: 'center' }}>
-              The owner must approve each view of this secret. They'll get an email and can approve it right away.
+              {needsTotp
+                ? 'Enter your code, then the owner gets an email to approve this view.'
+                : "The owner must approve each view of this secret. They'll get an email and can approve it right away."}
             </p>
-            <button className="btn btn-primary" onClick={handleRequestAccess}>Request access</button>
+            {needsTotp && <CodeInput value={totpCode} onChange={setTotpCode} />}
+            <button className="btn btn-primary" onClick={handleRequestAccess} disabled={needsTotp && !CODE_PATTERN.test(totpCode)}>Request access</button>
           </>
         )}
 
@@ -134,27 +160,16 @@ export default function Access() {
           <div className="alert alert-error">The owner declined this request.</div>
         )}
 
-        {needsTotp && !loading && (
+        {needsTotp && approval === 'none' && !loading && (
           <form onSubmit={e => { e.preventDefault(); load(totpCode) }}>
             <p style={{ fontSize: '0.88rem', color: 'var(--text-muted)', marginBottom: '1rem', textAlign: 'center' }}>
               This secret requires TOTP verification.
             </p>
-            <div className="form-group">
-              <input
-                className="input input-otp"
-                placeholder="000000"
-                value={totpCode}
-                onChange={e => setTotpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                inputMode="numeric"
-                autoComplete="one-time-code"
-                autoFocus
-                maxLength={6}
-              />
-            </div>
+            <CodeInput value={totpCode} onChange={setTotpCode} />
             <button
               type="submit"
               className="btn btn-primary"
-              disabled={totpCode.length !== 6}
+              disabled={!CODE_PATTERN.test(totpCode)}
             >
               Verify
             </button>

@@ -1,12 +1,18 @@
 export type ObjectType = 'string' | 'boolean' | 'toggle'
-export type SecurityType = 'none' | 'basic' | 'totp' | 'approval'
+export interface SecurityFlags {
+  notifyOnView: boolean
+  requireTotp: boolean
+  requireApproval: boolean
+}
 
 export interface Secret {
   token: string
   name: string
   access_secret: string
   type: ObjectType
-  security: SecurityType
+  notify_on_view: boolean
+  require_totp: boolean
+  require_approval: boolean
   ttl: number         // unix ms
   preview: string
   created: number     // unix ms
@@ -23,7 +29,9 @@ export interface CreateResult {
   accessSecret: string
   name: string
   type: ObjectType
-  securityType: SecurityType
+  notifyOnView: boolean
+  requireTotp: boolean
+  requireApproval: boolean
   oneTimeAccess: boolean
   ttl: number
   createdAt: number
@@ -53,5 +61,7 @@ export interface SecretUpdate {
   content?: string | boolean
   ttlHours?: number
   oneTimeAccess?: boolean
-  securityType?: SecurityType
+  notifyOnView?: boolean
+  requireTotp?: boolean
+  requireApproval?: boolean
 }

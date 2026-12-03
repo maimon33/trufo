@@ -1,4 +1,4 @@
-import type { Secret, CreateResult, AccessResult, AccessRequest, SecretUpdate } from '../types'
+import type { Secret, CreateResult, AccessResult, AccessRequest, SecretUpdate, SecurityFlags } from '../types'
 
 const API_BASE = import.meta.env.VITE_API_URL || ''
 
@@ -49,7 +49,7 @@ export const api = {
       body: JSON.stringify({ email, session }),
     }),
 
-  createObject: (data: {
+  createObject: (data: SecurityFlags & {
     name: string
     type: string
     content: string | boolean
@@ -58,7 +58,6 @@ export const api = {
     ownerEmail: string
     ownerName: string
     session: string
-    securityType: string
     oneTimeAccess: boolean
   }) =>
     request<{
@@ -79,10 +78,10 @@ export const api = {
     return request<AccessResult>(`/api/objects?${params}`)
   },
 
-  requestAccess: (token: string, secret: string) =>
+  requestAccess: (token: string, secret: string, totpCode?: string) =>
     request<{ requestId: string; expires: number }>('/api/access-requests', {
       method: 'POST',
-      body: JSON.stringify({ token, secret }),
+      body: JSON.stringify({ token, secret, totpCode }),
     }),
 
   getAccessRequest: (requestId: string, sig: string) =>
