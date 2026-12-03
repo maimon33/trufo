@@ -133,6 +133,7 @@ Resources:
     Properties:
       Description: HMAC key for stateless Trufo owner sessions
       GenerateSecretString:
+        SecretStringTemplate: '{}'
         GenerateStringKey: sessionSigningKey
         PasswordLength: 64
         ExcludePunctuation: true
@@ -142,6 +143,7 @@ Resources:
     Properties:
       Description: HMAC key for Trufo per-object access secrets
       GenerateSecretString:
+        SecretStringTemplate: '{}'
         GenerateStringKey: encryptionKey
         PasswordLength: 64
         ExcludePunctuation: true
