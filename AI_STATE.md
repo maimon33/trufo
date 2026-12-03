@@ -35,6 +35,14 @@
 
 ## Session Log
 
+### 2026-12-03 — Pentest remediation batch 2 (MED/LOW, PRs #12–#15)
+- **M5 (#12)** — security headers on every response (`cors_response` + redirects): HSTS (host-only), `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and a CSP scoped to real usage (script-src self + Cloudflare beacon, img-src self+data: for QR, connect-src self+cloudflareinsights). CSP to be confirmed in Chrome post-deploy.
+- **L1 (#13)** — removed the unauthenticated `/api/info/{token}` metadata endpoint (unused by the PWA; it leaked type/securityType/oneTimeAccess with no secret).
+- **M1 (#14)** — share secret moved to the URL fragment (`#secret=`): backend `access_url` + `Create.tsx` emit it; `Access.tsx` reads the hash, falling back to `?secret=` for old links.
+- **M3/M4 + deploy guard (#15)** — API stage throttle (`MethodSettings` 50 rps / 100 burst — the real rate limit; the usage-plan "kill switch" never applied to the public API); `ReservedConcurrentExecutions: 50` on the main Lambda (account limit 1000); `concurrency` group in `deploy.yml` so concurrent merges can't collide on the stack (as happened merging #7–#10).
+- **M6 deferred** — API Gateway access logging needs the account-level CloudWatch Logs role (`apigateway get-account` → null), which the scoped deploy role can't set and is an account singleton. Do as a separate authorized live step (like C1), then add `AccessLogSetting` with a format that excludes query strings.
+- **M2 still open** — permissions boundary on the deploy role.
+
 ### 2026-12-03 — Pentest remediation batch (PRs #7–#10 + live C1)
 
 **C1 (CRITICAL) — applied to LIVE IAM, not a PR.** The deploy role `trufo-github-actions-role-prod` had an inline policy of `iam:*` (+14 other `service:*`) on `Resource:"*"`, assumable from any ref (`sub: repo:maimon33/trufo:*`); not in IaC. Applied the repo's `iam/github-deploy-policy.json` (scoped to `trufo-api-*`) as inline policy `trufo-github-actions-policy`, and tightened trust `sub` to exactly `repo:maimon33/trufo:ref:refs/heads/main`. CI only assumes it in the deploy job on push to main. Original admin policy backed up outside the repo. Follow-ups: M2 (permissions boundary so it can't escalate via `role/trufo-api-*`); confirm the next prod deploy works under the scoped policy.

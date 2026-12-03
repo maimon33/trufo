@@ -5,6 +5,11 @@ Description: Trufo Lambda + S3 Architecture
 Globals:
   Api:
     EndpointConfiguration: REGIONAL
+    MethodSettings:
+      - ResourcePath: '/*'
+        HttpMethod: '*'
+        ThrottlingRateLimit: 50
+        ThrottlingBurstLimit: 100
     BinaryMediaTypes:
       - '*/*'
     Cors:
@@ -221,6 +226,7 @@ Resources:
       Runtime: python3.13
       Timeout: 30
       MemorySize: 512
+      ReservedConcurrentExecutions: 50
       Role: !GetAtt TrufoLambdaRole.Arn
       LoggingConfig:
         LogGroup: !Ref TrufoLambdaLogGroup
