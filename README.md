@@ -293,7 +293,7 @@ s3://bucket-name/
 ## 🔐 Security Features
 
 - **Email Verification**: Required for object creation
-- **Encryption at rest**: S3 SSE-KMS with a stack-owned key (content is only base64-encoded at the application level)
+- **Encryption at rest**: secret content is AES-256-GCM encrypted at the application layer (key derived from `ENCRYPTION_KEY`) **and** S3 SSE-KMS with a stack-owned key. Note: `totpSecret`/recovery codes are currently protected by SSE-KMS only.
 - **Owner Sessions**: 24h HMAC-signed sessions issued after OTP / magic-link sign-in
 - **TOTP MFA**: Optional 2FA using authenticator apps
 - **TTL Expiration**: Automatic cleanup of expired objects

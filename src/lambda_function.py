@@ -8,6 +8,7 @@ import hmac
 import html
 import secrets
 import mimetypes
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from datetime import datetime, timedelta
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
 import os
@@ -495,18 +496,28 @@ def get_base_url() -> str:
     # For deployed version, we'll use the known domain
     return "https://trufo.maimons.dev"
 
+ENCRYPTED_PREFIX = 'g1:'  # AES-256-GCM, versioned so legacy base64 objects still decrypt
+
+def _content_key() -> bytes:
+    if not ENCRYPTION_KEY:
+        raise RuntimeError('ENCRYPTION_KEY is not configured')
+    return hashlib.sha256(b'trufo-content-encryption:' + ENCRYPTION_KEY.encode()).digest()
+
 def encrypt_content(content: Any) -> str:
-    """Encrypt content for storage"""
-    # Simple base64 encoding for now - implement proper encryption in production
-    content_str = json.dumps(content)
-    return base64.b64encode(content_str.encode()).decode()
+    """Encrypt content for storage with AES-256-GCM (nonce||ciphertext, base64)."""
+    nonce = secrets.token_bytes(12)
+    ciphertext = AESGCM(_content_key()).encrypt(nonce, json.dumps(content).encode(), None)
+    return ENCRYPTED_PREFIX + base64.b64encode(nonce + ciphertext).decode()
 
 def decrypt_content(encrypted_content: str) -> Any:
-    """Decrypt content from storage"""
+    """Decrypt content from storage. Objects written before AES rollout are base64(json)."""
+    if isinstance(encrypted_content, str) and encrypted_content.startswith(ENCRYPTED_PREFIX):
+        raw = base64.b64decode(encrypted_content[len(ENCRYPTED_PREFIX):])
+        plaintext = AESGCM(_content_key()).decrypt(raw[:12], raw[12:], None)
+        return json.loads(plaintext.decode())
     try:
-        content_str = base64.b64decode(encrypted_content.encode()).decode()
-        return json.loads(content_str)
-    except:
+        return json.loads(base64.b64decode(encrypted_content.encode()).decode())
+    except Exception:
         return encrypted_content
 
 def generate_s3_key(user_email: str, object_type: str, object_name: str) -> str:
