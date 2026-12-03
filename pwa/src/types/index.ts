@@ -15,6 +15,7 @@ export interface Secret {
   access_url: string
   s3_key: string
   totp_secret?: string | null
+  totp_qr?: string | null
 }
 
 export interface CreateResult {
@@ -45,4 +46,12 @@ export interface AccessRequest {
   requestedAt: number
   expires: number
   sourceIp?: string | null
+}
+
+export interface SecretUpdate {
+  name?: string
+  content?: string | boolean
+  ttlHours?: number
+  oneTimeAccess?: boolean
+  securityType?: SecurityType
 }

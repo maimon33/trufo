@@ -241,3 +241,57 @@ def test_cors_is_limited_to_app_origin(lf):
 def test_missing_pwa_asset_is_404_not_index(lf):
     response, _ = call(lf, 'GET', '/app/assets/index-gone.js')
     assert response['statusCode'] == 404
+
+
+def update(lf, email, s3_key, **fields):
+    return call(lf, 'POST', '/api/update-object',
+                {'email': email, 'session': lf.generate_owner_session(email), 's3Key': s3_key, **fields})
+
+
+def owned_key(lf, email, token):
+    _, listed = call(lf, 'POST', '/api/list-secrets', {'email': email, 'session': lf.generate_owner_session(email)})
+    return next(s for s in listed['secrets'] if s['token'] == token)
+
+
+def test_update_edits_all_fields_and_keeps_link(lf):
+    _, created = create(lf, 'a@example.com', name='old', content='c1')
+    obj = created['object']
+    key = owned_key(lf, 'a@example.com', obj['token'])['s3_key']
+    response, _ = update(lf, 'a@example.com', key, name='new', content='c2', ttlHours=48, oneTimeAccess=True)
+    assert response['statusCode'] == 200
+    listed = owned_key(lf, 'a@example.com', obj['token'])
+    assert listed['name'] == 'new' and listed['one_time'] is True
+    assert listed['ttl'] > (time.time() + 47 * 3600) * 1000
+    response, data = access(lf, obj)
+    assert response['statusCode'] == 200 and data['content'] == 'c2'
+
+
+def test_update_switching_to_totp_returns_new_key_and_away_clears_it(lf):
+    _, created = create(lf, 'a@example.com', name='db pass', securityType='none')
+    obj = created['object']
+    key = owned_key(lf, 'a@example.com', obj['token'])['s3_key']
+    response, data = update(lf, 'a@example.com', key, securityType='totp')
+    assert response['statusCode'] == 200
+    totp = data['security']['totpSecret']
+    assert data['security']['totpQR'] == f'otpauth://totp/Trufo:db%20pass?secret={totp}&issuer=Trufo'
+    assert len(data['security']['recoveryCodes']) == 8
+    assert owned_key(lf, 'a@example.com', obj['token'])['totp_qr'] == data['security']['totpQR']
+    assert access(lf, obj)[1]['requiresTOTP']
+    response, data = update(lf, 'a@example.com', key, securityType='none')
+    assert 'security' not in data
+    listed = owned_key(lf, 'a@example.com', obj['token'])
+    assert listed['totp_secret'] is None and listed['totp_qr'] is None
+    assert access(lf, obj)[0]['statusCode'] == 200
+
+
+@pytest.mark.parametrize('fields', [{'name': ' '}, {'securityType': 'bogus'}, {'ttlHours': 0}, {'ttlHours': 'x'}])
+def test_update_rejects_invalid_fields(lf, fields):
+    _, created = create(lf, 'a@example.com')
+    key = owned_key(lf, 'a@example.com', created['object']['token'])['s3_key']
+    assert update(lf, 'a@example.com', key, **fields)[0]['statusCode'] == 400
+
+
+def test_update_rejects_other_owner(lf):
+    _, created = create(lf, 'a@example.com')
+    key = owned_key(lf, 'a@example.com', created['object']['token'])['s3_key']
+    assert update(lf, 'b@example.com', key, content='x')[0]['statusCode'] == 403

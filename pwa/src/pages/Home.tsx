@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
 import Layout from '../components/Layout'
+import TotpSetup from '../components/TotpSetup'
 import { useAuth } from '../context/AuthContext'
 import { api } from '../lib/api'
 import type { Secret } from '../types'
@@ -40,7 +41,6 @@ function SecretCard({
   const [editSaving, setEditSaving] = useState(false)
 
   const [showTotp, setShowTotp] = useState(false)
-  const [totpCopied, setTotpCopied] = useState(false)
   const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null)
   const [regeneratingCodes, setRegeneratingCodes] = useState(false)
 
@@ -58,13 +58,6 @@ function SecretCard({
     } finally {
       setEditSaving(false)
     }
-  }
-
-  const handleCopyTotp = async () => {
-    if (!secret.totp_secret) return
-    await navigator.clipboard.writeText(secret.totp_secret)
-    setTotpCopied(true)
-    setTimeout(() => setTotpCopied(false), 2000)
   }
 
   const handleRegenerateCodes = async () => {
@@ -124,20 +117,10 @@ function SecretCard({
       )}
 
       {/* TOTP secret reveal */}
-      {showTotp && secret.totp_secret && (
+      {showTotp && secret.totp_secret && secret.totp_qr && (
         <div style={{ marginTop: '0.75rem', paddingTop: '0.75rem', borderTop: '1px solid var(--border)' }}>
-          <div className="form-label" style={{ color: '#ea580c', marginBottom: '0.35rem' }}>TOTP Seed — add to authenticator</div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-            <span className="mono" style={{ flex: 1, fontSize: '0.8rem', wordBreak: 'break-all', color: 'var(--text)' }}>
-              {secret.totp_secret}
-            </span>
-            <button className="btn btn-secondary btn-sm" onClick={handleCopyTotp}>
-              {totpCopied ? '✓' : 'Copy'}
-            </button>
-          </div>
-          <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: '0.35rem' }}>
-            Scan or paste into Google Authenticator, Authy, etc.
-          </div>
+          <div className="form-label" style={{ color: '#ea580c', marginBottom: '0.35rem' }}>Authenticator setup</div>
+          <TotpSetup secret={secret.totp_secret} uri={secret.totp_qr!} />
           <button className="btn btn-secondary btn-sm" style={{ marginTop: '0.65rem' }} onClick={handleRegenerateCodes} disabled={regeneratingCodes}>
             {regeneratingCodes ? 'Regenerating…' : 'Regenerate backup codes'}
           </button>
@@ -249,7 +232,7 @@ export default function Home() {
 
   const handleSaveEdit = async (secret: Secret, content: string | boolean) => {
     if (!auth) throw new Error('Not authenticated')
-    await api.updateObject(auth.email, auth.session, secret.s3_key, content)
+    await api.updateObject(auth.email, auth.session, secret.s3_key, { content })
     setSecrets(prev => prev.map(s =>
       s.token === secret.token
         ? { ...s, preview: String(content).slice(0, 100) }

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import Layout from '../components/Layout'
+import TotpSetup from '../components/TotpSetup'
 import { useAuth } from '../context/AuthContext'
 import { api } from '../lib/api'
 import type { CreateResult } from '../types'
@@ -115,8 +116,8 @@ export default function Create() {
 
           {result.securityType === 'totp' && totpInfo && (
             <>
-              <div className="result-label" style={{ marginTop: '0.75rem' }}>TOTP Secret</div>
-              <div className="mono" style={{ marginBottom: '0.5rem' }}>{totpInfo.secret}</div>
+              <div className="result-label" style={{ marginTop: '0.75rem' }}>Authenticator setup</div>
+              <div style={{ marginBottom: '0.75rem' }}><TotpSetup secret={totpInfo.secret} uri={totpInfo.qr} /></div>
               <div className="result-label">Recovery Codes</div>
               <div className="mono" style={{ fontSize: '0.76rem', lineHeight: 1.8 }}>
                 {totpInfo.codes.join('\n')}
