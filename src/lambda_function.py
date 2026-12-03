@@ -760,7 +760,7 @@ def send_email_validation(body: Dict[str, Any]) -> Dict[str, Any]:
 
     # Send email
     try:
-        send_email(email, 'Your Trufo sign-in code', f'Your verification code is: {code}')
+        send_email(email, 'Your Trufo sign-in code', f'Your verification code is: {code}', email_type='verification')
 
         return cors_response(200, {'message': 'Verification code sent'})
     except Exception as e:
@@ -890,6 +890,7 @@ If you didn't request this, you can safely ignore this email.
                 }
             }
         )
+        track_metrics('EmailSent', email_type='magic_link')
 
         return cors_response(200, {'success': True, 'message': 'Magic link sent'})
 
@@ -1257,7 +1258,7 @@ def create_access_request(body: Dict[str, Any], source_ip: Optional[str]) -> Dic
             <p><small>The request expires in 15 minutes. If you do nothing, nothing is shared.</small></p>
         </div>
         """
-        send_email(object_data['ownerEmail'], f'Trufo Approval Request: {name}', text, html_body)
+        send_email(object_data['ownerEmail'], f'Trufo Approval Request: {name}', text, html_body, email_type='approval_request')
 
         return cors_response(201, {'requestId': request_id, 'expires': expires})
 
@@ -1382,6 +1383,7 @@ def get_object(query_params: Dict[str, Any]) -> Dict[str, Any]:
             if not object_data.get('oneTimeAccess', False):
                 toggled_content = not decrypted_content
                 object_data['content'] = encrypt_content(toggled_content)
+                track_metrics('ObjectToggled', email=object_data.get('ownerEmail'), object_type='toggle')
 
         # Save updated object (if not one-time access)
         if not object_data.get('oneTimeAccess', False):
@@ -1400,7 +1402,8 @@ def get_object(query_params: Dict[str, Any]) -> Dict[str, Any]:
             note = ' It was a one-time secret and has now been deleted.' if one_time else ''
             try:
                 send_email(object_data['ownerEmail'], 'Trufo Access Alert',
-                           f'Your secret "{object_data["name"]}" was accessed at {datetime.now().strftime("%Y-%m-%d %H:%M:%S")} UTC.{note}')
+                           f'Your secret "{object_data["name"]}" was accessed at {datetime.now().strftime("%Y-%m-%d %H:%M:%S")} UTC.{note}',
+                           email_type='access_alert')
             except Exception as e:
                 print(f"Failed to send notification email: {e}")
 
@@ -1431,7 +1434,8 @@ def get_object(query_params: Dict[str, Any]) -> Dict[str, Any]:
         print(f"Failed to retrieve object: {e}")
         return cors_response(500, {'error': 'Failed to retrieve object'})
 
-def send_email(to_email: str, subject: str, body: str, html_body: Optional[str] = None):
+def send_email(to_email: str, subject: str, body: str, html_body: Optional[str] = None,
+               email_type: Optional[str] = None):
     """Send email using Amazon SES with anti-spam headers"""
     try:
         is_access_alert = 'Access Alert' in subject
@@ -1516,15 +1520,17 @@ def send_email(to_email: str, subject: str, body: str, html_body: Optional[str] 
         response = ses_client.send_email(**email_params)
         print(f"Email sent successfully. MessageId: {response['MessageId']}")
 
-        # Track email send as custom metric
-        if 'Access Alert' in subject:
-            email_type = 'access_alert'
-        elif 'Approval Request' in subject:
-            email_type = 'approval_request'
-        elif 'Magic Link' in subject:
-            email_type = 'magic_link'
-        else:
-            email_type = 'verification'
+        # Track email send as custom metric. Callers pass email_type explicitly;
+        # fall back to subject sniffing only when they don't.
+        if email_type is None:
+            if 'Access Alert' in subject:
+                email_type = 'access_alert'
+            elif 'Approval Request' in subject:
+                email_type = 'approval_request'
+            elif 'Magic Link' in subject:
+                email_type = 'magic_link'
+            else:
+                email_type = 'verification'
         track_metrics('EmailSent', email_type=email_type)
 
     except Exception as e:

@@ -62,6 +62,27 @@ def test_magic_link_uses_validated_return_url(lf):
     assert 'https://trufo.maimons.dev/app/?auth=' in sent
 
 
+def emitted_metrics(lf):
+    return [m for c in lf.cloudwatch_client.put_metric_data.call_args_list for m in c.kwargs['MetricData']]
+
+
+def metric_by_type(lf, metric_name, dimension_value):
+    return any(m['MetricName'] == metric_name and m.get('Dimensions', [{}])[0].get('Value') == dimension_value
+               for m in emitted_metrics(lf))
+
+
+def test_magic_link_email_is_metered(lf):
+    call(lf, 'POST', '/api/send-magic-link', {'email': 'a@example.com'})
+    assert any(m['MetricName'] == 'TotalEmailSent' for m in emitted_metrics(lf))
+    assert metric_by_type(lf, 'EmailSentByType', 'magic_link')
+
+
+def test_toggle_access_is_metered(lf):
+    _, created = create(lf, 'a@example.com', type='toggle', content=True)
+    access(lf, created['object'])
+    assert any(m['MetricName'] == 'TotalObjectToggled' for m in emitted_metrics(lf))
+
+
 def test_otp_attempt_limit(lf):
     lf.put_auth_record('otp', lf.hashlib.md5(b'a@example.com').hexdigest(),
                        {'email': 'a@example.com', 'code': '123456', 'expires': time.time() + 300})

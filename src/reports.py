@@ -6,6 +6,7 @@ import json
 import boto3
 import os
 from datetime import datetime, timedelta
+from itertools import combinations
 from typing import Dict, Any, List
 import hashlib
 
@@ -25,6 +26,14 @@ API_GATEWAY_NAME = os.environ.get('API_GATEWAY_NAME', STACK_NAME)
 
 # Lambda memory in MB (must match template.yaml TrufoLambdaFunction MemorySize)
 LAMBDA_MEMORY_MB = 512
+
+# Dimension/label values the Lambda actually emits (keep in step with lambda_function.py).
+OBJECT_TYPES = ['string', 'boolean', 'toggle']
+_SECURITY_FLAGS = ['notify', 'totp', 'approval']
+SECURITY_LABELS = ['none'] + ['+'.join(combo)
+                              for n in range(1, len(_SECURITY_FLAGS) + 1)
+                              for combo in combinations(_SECURITY_FLAGS, n)]
+EMAIL_TYPES = ['verification', 'access_alert', 'magic_link', 'approval_request']
 
 def daily_report_handler(event, context):
     """Generate and send daily usage report"""
@@ -134,11 +143,11 @@ def get_metrics_by_dimension(dimension_name: str, start_time: datetime, end_time
         # This is a simplified approach - in production, you'd want to query specific dimensions
         result = {}
 
-        # Common dimension values
+        # Dimension values the Lambda actually emits
         if dimension_name == 'ObjectType':
-            dimension_values = ['string', 'file']
+            dimension_values = OBJECT_TYPES
         elif dimension_name == 'SecurityType':
-            dimension_values = ['none', 'notice', 'totp']
+            dimension_values = SECURITY_LABELS
         else:
             return {}
 
@@ -157,12 +166,12 @@ def get_metrics_by_dimension(dimension_name: str, start_time: datetime, end_time
                     Statistics=['Sum']
                 )
 
-                total = sum(point['Sum'] for point in response['Datapoints'])
-                result[value] = int(total)
+                total = int(sum(point['Sum'] for point in response['Datapoints']))
+                if total:
+                    result[value] = total
 
             except Exception as e:
                 print(f"Error getting dimension {dimension_name}={value}: {e}")
-                result[value] = 0
 
         return result
 
@@ -326,7 +335,7 @@ def get_infra_metrics(start_time: datetime, end_time: datetime) -> Dict[str, Any
 
     # Email breakdown by type
     email_breakdown = {}
-    for email_type in ['verification', 'access_alert', 'magic_link']:
+    for email_type in EMAIL_TYPES:
         try:
             r = cloudwatch.get_metric_statistics(
                 Namespace='Trufo', MetricName='EmailSentByType',
