@@ -82,6 +82,8 @@ FROM_EMAIL = os.environ.get('FROM_EMAIL', 'noreply@trufo.com')
 ENCRYPTION_KEY = os.environ.get('ENCRYPTION_KEY', '')
 SESSION_SIGNING_KEY = os.environ.get('SESSION_SIGNING_KEY', '')
 MAX_OTP_ATTEMPTS = 5
+MAX_TOTP_ATTEMPTS = 10
+TOTP_LOCKOUT_SECONDS = 900
 RESEND_INTERVAL_SECONDS = 60
 APPROVAL_WINDOW_SECONDS = 900
 
@@ -103,6 +105,19 @@ def claim_once(name: str) -> bool:
         if e.response['Error']['Code'] in ('PreconditionFailed', 'ConditionalRequestConflict'):
             return False
         raise
+
+def record_totp_failure(token: str) -> int:
+    """Record one wrong second-factor guess for a token; return the count in the current window.
+    Each failure is a distinct write, so parallel guesses cannot race past the limit."""
+    window = int(time.time()) // TOTP_LOCKOUT_SECONDS
+    prefix = f'auth/totp-fail/{token}/{window}/'
+    s3_client.put_object(Bucket=BUCKET_NAME, Key=f'{prefix}{secrets.token_hex(8)}.json', Body=b'{}')
+    return len(list_all(prefix)['Contents'])
+
+def totp_locked_out(token: str) -> bool:
+    """True once a token has reached the wrong-guess limit in the current window."""
+    window = int(time.time()) // TOTP_LOCKOUT_SECONDS
+    return len(list_all(f'auth/totp-fail/{token}/{window}/')['Contents']) >= MAX_TOTP_ATTEMPTS
 
 def is_resend_throttled(channel: str, normalized_email: str) -> bool:
     """True if this channel already emailed this address within RESEND_INTERVAL_SECONDS."""
@@ -1204,8 +1219,13 @@ def create_access_request(body: Dict[str, Any], source_ip: Optional[str]) -> Dic
         if not flags['approval']:
             return cors_response(400, {'error': 'This secret does not require approval'})
         if flags['totp']:
-            totp_error = check_totp(object_data, body.get('totpCode'))
+            if totp_locked_out(token):
+                return cors_response(429, {'error': 'Too many invalid codes. Try again later.', 'requiresTOTP': True})
+            totp_code = body.get('totpCode')
+            totp_error = check_totp(object_data, totp_code)
             if totp_error:
+                if totp_code:
+                    record_totp_failure(token)
                 return totp_error
             s3_client.put_object(Bucket=BUCKET_NAME, Key=token_data['s3_key'],
                                  Body=json.dumps(object_data), ContentType='application/json')
@@ -1337,8 +1357,12 @@ def get_object(query_params: Dict[str, Any]) -> Dict[str, Any]:
             delete_auth_record('approval', request_id)
 
         elif flags['totp']:
+            if totp_locked_out(token):
+                return cors_response(429, {'error': 'Too many invalid codes. Try again later.', 'requiresTOTP': True})
             totp_error = check_totp(object_data, totp_code)
             if totp_error:
+                if totp_code:
+                    record_totp_failure(token)
                 return totp_error
 
         if one_time and not claim_once(f'one-time-{token}'):

@@ -16,7 +16,7 @@ Live at `https://trufo.maimons.dev` (PWA at `/app/`), stack `trufo-api` in us-ea
 - On success the server returns a 24h HMAC-signed `session` (key: `SESSION_SIGNING_KEY`). Owner endpoints take `{email, session}` and call `verify_user_auth`.
 - Share links: `/access/{token}?secret=…` where secret = `HMAC-SHA256(ENCRYPTION_KEY, "{token}:{email}:{createdAt}")`. `/access/*` redirects to `/app/access/*`.
 - Per-object security flags `notifyOnView`, `requireTotp`, `requireApproval` (any combination; none = anyone with the link). Objects from before 2026-12-03 store a single `securityType` (`none|basic|totp|approval`, basic = notify); always read through `security_flags()`, write through `apply_security()`.
-- TOTP: key + 8 one-time recovery codes; `check_totp()` accepts either.
+- TOTP: key + 8 one-time recovery codes; `check_totp()` accepts either. Wrong guesses on a share link are rate-limited per token (`MAX_TOTP_ATTEMPTS` per `TOTP_LOCKOUT_SECONDS` window) via distinct `auth/totp-fail/` markers; over the limit returns 429.
 - Approval: viewer POSTs `/api/access-requests`, owner gets an email link `/app/approve/{id}?sig=HMAC(SESSION_SIGNING_KEY, approval:{id})` and decides with a POST (never a GET, so mail scanners can't approve); viewer polls `/api/objects?…&requestId=` (202 while pending). One approval = one view; requests live 15 min under `auth/`. With TOTP too, the code is checked when the request is made (no email without it), and the approved view skips TOTP.
 - One-time reads and approved views are made atomic with `claim_once` (S3 `IfNoneMatch='*'` marker under `auth/claim/`).
 - Magic-link `returnUrl` must be same-origin or a relative path.
