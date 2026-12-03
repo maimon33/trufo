@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react'
 import { useParams, useSearchParams, Link } from 'react-router-dom'
-import { api } from '../lib/api'
+import { api, ApiError } from '../lib/api'
 import type { AccessResult } from '../types'
 
 export default function Access() {
@@ -14,38 +14,76 @@ export default function Access() {
   const [needsTotp, setNeedsTotp] = useState(false)
   const [totpCode, setTotpCode] = useState('')
   const [copied, setCopied] = useState(false)
+  const [approval, setApproval] = useState<'none' | 'ask' | 'pending' | 'denied'>('none')
+  const [notice, setNotice] = useState('')
+  const requestKey = `trufo-approval-${token}`
 
-  const load = async (totp?: string) => {
+  const load = async (totp?: string, quiet = false) => {
     if (!token) return
-    setLoading(true)
+    if (!quiet) setLoading(true)
     setError('')
     try {
-      const res = await api.accessObject(token, secret, totp)
-      if (res.requiresTOTP && res.content === null) {
-        setNeedsTotp(true)
-        setLoading(false)
+      const res = await api.accessObject(token, secret, totp, localStorage.getItem(requestKey) || undefined)
+      if (res.status === 'pending') {
+        setApproval('pending')
         return
       }
+      localStorage.removeItem(requestKey)
+      setApproval('none')
       setResult(res)
       setNeedsTotp(false)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not load secret')
+      const data = err instanceof ApiError ? err.data : {}
+      if (data.requiresTOTP) {
+        setNeedsTotp(true)
+        if (totp) setError(err instanceof Error ? err.message : 'Invalid code')
+      } else if (data.requiresApproval) {
+        localStorage.removeItem(requestKey)
+        setApproval(prev => {
+          if (prev === 'pending') setNotice('The request expired before the owner answered. You can ask again.')
+          return 'ask'
+        })
+      } else if (data.denied) {
+        localStorage.removeItem(requestKey)
+        setApproval('denied')
+      } else {
+        setError(err instanceof Error ? err.message : 'Could not load secret')
+      }
     } finally {
-      setLoading(false)
+      if (!quiet) setLoading(false)
     }
   }
 
   useEffect(() => { load() }, [token]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  useEffect(() => {
+    if (approval !== 'pending') return
+    const id = setInterval(() => load(undefined, true), 4000)
+    return () => clearInterval(id)
+  }, [approval]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const handleRequestAccess = async () => {
+    if (!token || !secret) return
+    setError('')
+    setNotice('')
+    try {
+      const res = await api.requestAccess(token, secret)
+      localStorage.setItem(requestKey, res.requestId)
+      setApproval('pending')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not send the request')
+    }
+  }
+
   const handleCopy = async () => {
-    if (!result?.content) return
+    if (!result || result.content === null) return
     await navigator.clipboard.writeText(String(result.content))
     setCopied(true)
     setTimeout(() => setCopied(false), 2000)
   }
 
   const handleShare = async () => {
-    if (!result?.content) return
+    if (!result || result.content === null) return
     if ('share' in navigator) {
       await navigator.share({ text: String(result.content) })
     } else {
@@ -70,6 +108,30 @@ export default function Access() {
 
         {error && !loading && (
           <div className="alert alert-error">{error}</div>
+        )}
+
+        {approval === 'ask' && !loading && (
+          <>
+            {notice && <div className="alert alert-info">{notice}</div>}
+            <p style={{ fontSize: '0.88rem', color: 'var(--text-muted)', marginBottom: '1rem', textAlign: 'center' }}>
+              The owner must approve each view of this secret. They'll get an email and can approve it right away.
+            </p>
+            <button className="btn btn-primary" onClick={handleRequestAccess}>Request access</button>
+          </>
+        )}
+
+        {approval === 'pending' && !loading && (
+          <div className="loading" style={{ flexDirection: 'column', textAlign: 'center' }}>
+            <div className="spinner" />
+            Waiting for the owner to approve…
+            <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: '0.5rem' }}>
+              Keep this page open. If you close it, open the link again to keep waiting.
+            </div>
+          </div>
+        )}
+
+        {approval === 'denied' && !loading && (
+          <div className="alert alert-error">The owner declined this request.</div>
         )}
 
         {needsTotp && !loading && (
@@ -101,6 +163,7 @@ export default function Access() {
 
         {result && !loading && (
           <>
+            {result.warning && <div className="alert alert-error">⚠️ {result.warning} Copy it now.</div>}
             <div style={{ marginBottom: '1rem' }}>
               <div className="form-label" style={{ marginBottom: '0.5rem' }}>Content</div>
               {result.type === 'string' ? (

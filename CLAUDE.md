@@ -16,6 +16,8 @@ Live at `https://trufo.maimons.dev` (PWA at `/app/`), stack `trufo-api` in us-ea
 - On success the server returns a 24h HMAC-signed `session` (key: `SESSION_SIGNING_KEY`). Owner endpoints take `{email, session}` and call `verify_user_auth`.
 - Share links: `/access/{token}?secret=…` where secret = `HMAC-SHA256(ENCRYPTION_KEY, "{token}:{email}:{createdAt}")`. `/access/*` redirects to `/app/access/*`.
 - Optional per-object TOTP + 8 one-time recovery codes.
+- `approval` security: viewer POSTs `/api/access-requests`, owner gets an email link `/app/approve/{id}?sig=HMAC(SESSION_SIGNING_KEY, approval:{id})` and decides with a POST (never a GET, so mail scanners can't approve); viewer polls `/api/objects?…&requestId=` (202 while pending). One approval = one view; requests live 15 min under `auth/`.
+- One-time reads and approved views are made atomic with `claim_once` (S3 `IfNoneMatch='*'` marker under `auth/claim/`).
 - Magic-link `returnUrl` must be same-origin or a relative path.
 
 ## Storage

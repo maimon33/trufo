@@ -1,0 +1,150 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "CloudFormationStack",
+      "Effect": "Allow",
+      "Action": "cloudformation:*",
+      "Resource": [
+        "arn:aws:cloudformation:us-east-1:236565801201:stack/trufo-api/*",
+        "arn:aws:cloudformation:us-east-1:236565801201:stack/aws-sam-cli-managed-default/*",
+        "arn:aws:cloudformation:us-east-1:aws:transform/Serverless-2016-10-31"
+      ]
+    },
+    {
+      "Sid": "CloudFormationRead",
+      "Effect": "Allow",
+      "Action": ["cloudformation:GetTemplateSummary", "cloudformation:ValidateTemplate", "cloudformation:ListStacks"],
+      "Resource": "*"
+    },
+    {
+      "Sid": "SamArtifactsAndStorageBucketConfig",
+      "Effect": "Allow",
+      "Action": "s3:*",
+      "Resource": [
+        "arn:aws:s3:::aws-sam-cli-managed-default-samclisourcebucket-*",
+        "arn:aws:s3:::aws-sam-cli-managed-default-samclisourcebucket-*/*",
+        "arn:aws:s3:::trufo-storage-bucket"
+      ]
+    },
+    {
+      "Sid": "StackRoles",
+      "Effect": "Allow",
+      "Action": [
+        "iam:GetRole", "iam:CreateRole", "iam:DeleteRole", "iam:UpdateRole", "iam:UpdateAssumeRolePolicy",
+        "iam:GetRolePolicy", "iam:PutRolePolicy", "iam:DeleteRolePolicy", "iam:ListRolePolicies",
+        "iam:AttachRolePolicy", "iam:DetachRolePolicy", "iam:ListAttachedRolePolicies",
+        "iam:TagRole", "iam:UntagRole", "iam:PassRole"
+      ],
+      "Resource": "arn:aws:iam::236565801201:role/trufo-api-*"
+    },
+    {
+      "Sid": "StackFunctions",
+      "Effect": "Allow",
+      "Action": "lambda:*",
+      "Resource": "arn:aws:lambda:us-east-1:236565801201:function:trufo-api-*"
+    },
+    {
+      "Sid": "StackLogGroups",
+      "Effect": "Allow",
+      "Action": "logs:*",
+      "Resource": [
+        "arn:aws:logs:us-east-1:236565801201:log-group:/trufo/trufo-api/*",
+        "arn:aws:logs:us-east-1:236565801201:log-group:/trufo/trufo-api/*:*"
+      ]
+    },
+    {
+      "Sid": "LogsRead",
+      "Effect": "Allow",
+      "Action": ["logs:DescribeLogGroups", "logs:DescribeIndexPolicies", "logs:DescribeResourcePolicies", "logs:ListTagsForResource"],
+      "Resource": "*"
+    },
+    {
+      "Sid": "StackSecrets",
+      "Effect": "Allow",
+      "Action": "secretsmanager:*",
+      "Resource": [
+        "arn:aws:secretsmanager:us-east-1:236565801201:secret:TrufoEncryptionSecret-*",
+        "arn:aws:secretsmanager:us-east-1:236565801201:secret:TrufoSessionSecret-*"
+      ]
+    },
+    {
+      "Sid": "GeneratedSecretValues",
+      "Effect": "Allow",
+      "Action": "secretsmanager:GetRandomPassword",
+      "Resource": "*"
+    },
+    {
+      "Sid": "StackDataKey",
+      "Effect": "Allow",
+      "Action": "kms:*",
+      "Resource": "arn:aws:kms:us-east-1:236565801201:key/bbef4fb4-d7cf-4143-b1db-92c91299c321"
+    },
+    {
+      "Sid": "KmsCreate",
+      "Effect": "Allow",
+      "Action": ["kms:CreateKey", "kms:ListAliases", "kms:ListKeys"],
+      "Resource": "*"
+    },
+    {
+      "Sid": "StackApi",
+      "Effect": "Allow",
+      "Action": "apigateway:*",
+      "Resource": [
+        "arn:aws:apigateway:us-east-1::/restapis/lcohyrzdy0",
+        "arn:aws:apigateway:us-east-1::/restapis/lcohyrzdy0/*",
+        "arn:aws:apigateway:us-east-1::/domainnames/trufo.maimons.dev",
+        "arn:aws:apigateway:us-east-1::/domainnames/trufo.maimons.dev/*",
+        "arn:aws:apigateway:us-east-1::/usageplans",
+        "arn:aws:apigateway:us-east-1::/usageplans/06ka9c",
+        "arn:aws:apigateway:us-east-1::/usageplans/06ka9c/*",
+        "arn:aws:apigateway:us-east-1::/tags/*"
+      ]
+    },
+    {
+      "Sid": "StackWaf",
+      "Effect": "Allow",
+      "Action": "wafv2:*",
+      "Resource": [
+        "arn:aws:wafv2:us-east-1:236565801201:regional/webacl/trufo-api-*/*",
+        "arn:aws:apigateway:us-east-1::/restapis/lcohyrzdy0/stages/*"
+      ]
+    },
+    {
+      "Sid": "StackSchedules",
+      "Effect": "Allow",
+      "Action": "events:*",
+      "Resource": "arn:aws:events:us-east-1:236565801201:rule/trufo-api-*"
+    },
+    {
+      "Sid": "StackAlarms",
+      "Effect": "Allow",
+      "Action": "cloudwatch:*",
+      "Resource": "arn:aws:cloudwatch:us-east-1:236565801201:alarm:trufo-api-*"
+    },
+    {
+      "Sid": "AlarmsRead",
+      "Effect": "Allow",
+      "Action": "cloudwatch:DescribeAlarms",
+      "Resource": "*"
+    },
+    {
+      "Sid": "StackTopic",
+      "Effect": "Allow",
+      "Action": "sns:*",
+      "Resource": "arn:aws:sns:us-east-1:236565801201:trufo-api-*"
+    },
+    {
+      "Sid": "StackSesConfigSet",
+      "Effect": "Allow",
+      "Action": "ses:*",
+      "Resource": "arn:aws:ses:us-east-1:236565801201:configuration-set/trufo-api-*"
+    },
+    {
+      "Sid": "CertificateLookup",
+      "Effect": "Allow",
+      "Action": ["acm:DescribeCertificate", "acm:ListCertificates"],
+      "Resource": "*"
+    }
+  ]
+}

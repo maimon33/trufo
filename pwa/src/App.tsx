@@ -6,6 +6,7 @@ import SignIn from './pages/SignIn'
 import Home from './pages/Home'
 import Create from './pages/Create'
 import Access from './pages/Access'
+import Approve from './pages/Approve'
 import SecretDetail from './pages/SecretDetail'
 
 function isStandalone() {
@@ -86,6 +87,7 @@ export default function App() {
           <Routes>
             <Route path="/signin" element={<SignIn />} />
             <Route path="/access/:token" element={<Access />} />
+            <Route path="/approve/:requestId" element={<Approve />} />
             <Route path="/" element={<RequireAuth><Home /></RequireAuth>} />
             <Route path="/create" element={<RequireAuth><Create /></RequireAuth>} />
             <Route path="/secret/:token" element={<RequireAuth><SecretDetail /></RequireAuth>} />

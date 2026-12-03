@@ -1,5 +1,5 @@
 export type ObjectType = 'string' | 'boolean' | 'toggle'
-export type SecurityType = 'none' | 'basic' | 'totp'
+export type SecurityType = 'none' | 'basic' | 'totp' | 'approval'
 
 export interface Secret {
   token: string
@@ -35,4 +35,14 @@ export interface AccessResult {
   hits: number
   requiresTOTP?: boolean
   totpQR?: string
+  status?: 'pending'
+  warning?: string
+}
+
+export interface AccessRequest {
+  name: string
+  status: 'pending' | 'approved' | 'denied'
+  requestedAt: number
+  expires: number
+  sourceIp?: string | null
 }

@@ -1,10 +1,10 @@
-// Cache name is stamped with the git hash at build time by vite.config.ts
-// Each deploy gets a new cache, forcing iOS/Android to fetch fresh files.
-const CACHE = 'trufo-pwa-' + (self.__BUILD_HASH__ || 'dev')
-const SHELL = ['/app/', '/app/index.html']
+// Pages are network-first (cache only when offline), so a deploy is picked up on the
+// next load. Hashed assets never change, so they can be served from cache.
+const CACHE = 'trufo-pwa-v2'
+const SHELL = '/app/index.html'
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)))
+  e.waitUntil(caches.open(CACHE).then(c => c.add(SHELL)))
   self.skipWaiting()
 })
 
@@ -19,8 +19,23 @@ self.addEventListener('activate', e => {
 })
 
 self.addEventListener('fetch', e => {
+  const url = new URL(e.request.url)
   // Never cache API calls
-  if (new URL(e.request.url).pathname.startsWith('/api/')) return
+  if (e.request.method !== 'GET' || url.pathname.startsWith('/api/')) return
+
+  if (e.request.mode === 'navigate') {
+    e.respondWith(
+      fetch(e.request)
+        .then(res => {
+          const copy = res.clone()
+          caches.open(CACHE).then(c => c.put(SHELL, copy))
+          return res
+        })
+        .catch(() => caches.match(SHELL))
+    )
+    return
+  }
+
   e.respondWith(
     caches.match(e.request).then(r => r || fetch(e.request))
   )
