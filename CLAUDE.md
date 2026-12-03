@@ -23,7 +23,7 @@ Live at `https://trufo.maimons.dev` (PWA at `/app/`), stack `trufo-api` in us-ea
 
 ## Storage
 - `users/{md5(email)}/{type}/{objectId}.json` — object payload; `tokens/{token}.json` — `{s3_key}` index
-- Content is `base64(json)` at the app level (not encryption); confidentiality at rest is S3 SSE-KMS.
+- Content is AES-256-GCM encrypted at the app layer via `encrypt_content`/`decrypt_content` (key = SHA-256 of `ENCRYPTION_KEY`, format `g1:` + base64(nonce‖ciphertext)); objects written before the AES rollout are `base64(json)` and still decrypt. `totpSecret`/`recoveryCodes` are SSE-KMS-only (not yet app-encrypted). Confidentiality at rest also relies on S3 SSE-KMS.
 
 ## Conventions
 - Every response goes through `cors_response` (or `redirect_response`).

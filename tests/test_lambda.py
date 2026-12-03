@@ -138,6 +138,18 @@ def access(lf, obj, **extra):
     return call(lf, 'GET', '/api/objects', query={'token': obj['token'], 'secret': obj['accessSecret'], **extra})
 
 
+def test_content_is_aes_encrypted_at_rest_and_round_trips(lf):
+    enc = lf.encrypt_content('hunter2')
+    assert enc.startswith('g1:')
+    assert 'hunter2' not in lf.base64.b64decode(enc[3:]).decode('latin-1')  # ciphertext, not plaintext
+    assert lf.decrypt_content(enc) == 'hunter2'
+
+
+def test_decrypt_reads_legacy_base64_objects(lf):
+    legacy = lf.base64.b64encode(lf.json.dumps({'k': 'v'}).encode()).decode()
+    assert lf.decrypt_content(legacy) == {'k': 'v'}
+
+
 def test_one_time_access_warns_viewer_and_owner(lf):
     _, created = create(lf, 'a@example.com', securityType='basic', oneTimeAccess=True)
     response, data = access(lf, created['object'])

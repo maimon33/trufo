@@ -35,6 +35,12 @@
 
 ## Session Log
 
+### 2026-12-03 — H2: real app-layer encryption for secret content (branch `security/h2-real-encryption`)
+- `encrypt_content`/`decrypt_content` were base64 (reversible, not encryption). Now AES-256-GCM (key = SHA-256 of `ENCRYPTION_KEY`), output `g1:` + base64(nonce‖ciphertext). `decrypt_content` reads legacy base64 objects, so no migration needed; objects re-encrypt on next write/toggle/update.
+- Added `cryptography` to `src/requirements.txt` (bundled by `sam build`) and `tests/requirements.txt`.
+- Fixed wording in README/CLAUDE.md to state AES-256-GCM + SSE-KMS accurately.
+- Scoped out (follow-up): `totpSecret`/`recoveryCodes` still SSE-KMS-only; extending the same cipher to them touches the TOTP verify/consume paths.
+
 ### 2026-12-03 — Security fixes and cleanup (branch `security-fixes`)
 - Removed unauthenticated routes (`/api/user-objects`, `DELETE /api/objects`, `/api/toggle`, `/api/check-auth`, `/api/cleanup`) and dead helpers.
 - `ENCRYPTION_KEY` moved to a generated Secrets Manager secret; cert ARN and admin email no longer hard-coded (new CI secret `CERTIFICATE_ARN`).
