@@ -305,6 +305,12 @@ def owned_key(lf, email, token):
     return next(s for s in listed['secrets'] if s['token'] == token)
 
 
+def test_share_link_puts_secret_in_fragment(lf):
+    _, created = create(lf, 'a@example.com')
+    url = owned_key(lf, 'a@example.com', created['object']['token'])['access_url']
+    assert '#secret=' in url and '?secret=' not in url
+
+
 def test_update_edits_all_fields_and_keeps_link(lf):
     _, created = create(lf, 'a@example.com', name='old', content='c1')
     obj = created['object']

@@ -28,7 +28,10 @@ function CodeInput({ value, onChange }: { value: string; onChange: (v: string) =
 export default function Access() {
   const { token } = useParams<{ token: string }>()
   const [searchParams] = useSearchParams()
-  const secret = searchParams.get('secret') || undefined
+  // Prefer the secret from the URL fragment (never sent to the server, logs or Referer);
+  // fall back to the query string for links shared before the fragment change.
+  const hashSecret = new URLSearchParams(window.location.hash.replace(/^#/, '')).get('secret') || undefined
+  const secret = hashSecret || searchParams.get('secret') || undefined
 
   const [result, setResult] = useState<AccessResult | null>(null)
   const [loading, setLoading] = useState(true)

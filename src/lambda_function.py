@@ -1013,7 +1013,7 @@ def list_user_secrets(body: Dict[str, Any]) -> Dict[str, Any]:
                         'created': obj_created,
                         'one_time': obj_data.get('oneTimeAccess', False),
                         'access_count': obj_data.get('hitCount', 0),
-                        'access_url': f"{get_base_url()}/access/{obj_token}?secret={obj_access_secret}",
+                        'access_url': f"{get_base_url()}/access/{obj_token}#secret={obj_access_secret}",
                         's3_key': obj['Key'],
                         'totp_secret': obj_data.get('totpSecret') if security_flags(obj_data)['totp'] else None,
                         'totp_qr': totp_uri(obj_data.get('name', ''), obj_data['totpSecret']) if security_flags(obj_data)['totp'] and obj_data.get('totpSecret') else None,
