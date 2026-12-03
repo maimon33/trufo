@@ -35,6 +35,18 @@
 
 ## Session Log
 
+### 2026-12-03 — Pentest remediation batch (PRs #7–#10 + live C1)
+
+**C1 (CRITICAL) — applied to LIVE IAM, not a PR.** The deploy role `trufo-github-actions-role-prod` had an inline policy of `iam:*` (+14 other `service:*`) on `Resource:"*"`, assumable from any ref (`sub: repo:maimon33/trufo:*`); not in IaC. Applied the repo's `iam/github-deploy-policy.json` (scoped to `trufo-api-*`) as inline policy `trufo-github-actions-policy`, and tightened trust `sub` to exactly `repo:maimon33/trufo:ref:refs/heads/main`. CI only assumes it in the deploy job on push to main. Original admin policy backed up outside the repo. Follow-ups: M2 (permissions boundary so it can't escalate via `role/trufo-api-*`); confirm the next prod deploy works under the scoped policy.
+
+**H1 (PR #9) — auth keys out of the Lambda env.** `SESSION_SIGNING_KEY`/`ENCRYPTION_KEY` were plaintext env vars (readable via `lambda:GetFunctionConfiguration`). `_load_key` now fetches them from Secrets Manager at cold start by ARN; env holds only `SESSION_SECRET_ARN`/`ENCRYPTION_SECRET_ARN`. A direct env var of the same name still wins (tests/local). Lambda role gains `secretsmanager:GetSecretValue` on the two ARNs. No rotation — existing sessions/links keep working.
+
+**H2 (PR #10) — real content encryption.** `encrypt_content`/`decrypt_content` were base64 (not encryption). Now AES-256-GCM (key = SHA-256 of `ENCRYPTION_KEY`), format `g1:` + base64(nonce‖ciphertext); `decrypt_content` still reads legacy base64 objects, which migrate on next write. Added `cryptography` to `src/requirements.txt` + `tests/requirements.txt`. `totpSecret`/`recoveryCodes` remain SSE-KMS-only (follow-up).
+
+**H3 (PR #7) — rate-limit the second factor.** No lockout on TOTP at `/api/objects` or `/api/access-requests` let a share-link holder brute-force the 6-digit code. Added per-token wrong-guess limit via distinct `auth/totp-fail/{token}/{window}/` markers (race-free, like `claim_once`); over `MAX_TOTP_ATTEMPTS` (10) per `TOTP_LOCKOUT_SECONDS` (900s) → 429.
+
+**Metering (PR #8) — count every outbound action.** Magic-link emails bypassed the metered helper → now emit `EmailSent/magic_link`; `send_email` takes an explicit `email_type`. `reports.py` email breakdown adds `approval_request`; `get_metrics_by_dimension` uses real emitted values (`OBJECT_TYPES`, generated `SECURITY_LABELS`) instead of stale `['string','file']`/`['none','notice','totp']`, dropping zero rows. `ObjectToggled` now emitted on toggle-access.
+
 ### 2026-12-03 — Security fixes and cleanup (branch `security-fixes`)
 - Removed unauthenticated routes (`/api/user-objects`, `DELETE /api/objects`, `/api/toggle`, `/api/check-auth`, `/api/cleanup`) and dead helpers.
 - `ENCRYPTION_KEY` moved to a generated Secrets Manager secret; cert ARN and admin email no longer hard-coded (new CI secret `CERTIFICATE_ARN`).
