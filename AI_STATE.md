@@ -35,11 +35,6 @@
 
 ## Session Log
 
-### 2026-12-03 — H3: rate-limit the second factor on the access endpoint (branch `security/h3-access-rate-limit`)
-- Pentest found no lockout on TOTP at `/api/objects` or `/api/access-requests`: a holder of a valid share link could brute-force the 6-digit TOTP online (only brake was per-IP WAF).
-- Added per-token wrong-guess limit: `record_totp_failure`/`totp_locked_out` write distinct `auth/totp-fail/{token}/{window}/` markers (race-free, like `claim_once`); over `MAX_TOTP_ATTEMPTS` (10) per `TOTP_LOCKOUT_SECONDS` (900s) window → 429. Markers cleaned by the `auth/` 1-day lifecycle.
-- Only real wrong guesses (code provided) count; the initial "code required" prompt does not.
-
 ### 2026-12-03 — Security fixes and cleanup (branch `security-fixes`)
 - Removed unauthenticated routes (`/api/user-objects`, `DELETE /api/objects`, `/api/toggle`, `/api/check-auth`, `/api/cleanup`) and dead helpers.
 - `ENCRYPTION_KEY` moved to a generated Secrets Manager secret; cert ARN and admin email no longer hard-coded (new CI secret `CERTIFICATE_ARN`).
