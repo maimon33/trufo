@@ -266,25 +266,72 @@ def test_update_edits_all_fields_and_keeps_link(lf):
     assert response['statusCode'] == 200 and data['content'] == 'c2'
 
 
-def test_update_switching_to_totp_returns_new_key_and_away_clears_it(lf):
+def test_update_turning_totp_on_returns_new_key_and_off_clears_it(lf):
     _, created = create(lf, 'a@example.com', name='db pass', securityType='none')
     obj = created['object']
     key = owned_key(lf, 'a@example.com', obj['token'])['s3_key']
-    response, data = update(lf, 'a@example.com', key, securityType='totp')
+    response, data = update(lf, 'a@example.com', key, requireTotp=True)
     assert response['statusCode'] == 200
     totp = data['security']['totpSecret']
     assert data['security']['totpQR'] == f'otpauth://totp/Trufo:db%20pass?secret={totp}&issuer=Trufo'
     assert len(data['security']['recoveryCodes']) == 8
-    assert owned_key(lf, 'a@example.com', obj['token'])['totp_qr'] == data['security']['totpQR']
+    listed = owned_key(lf, 'a@example.com', obj['token'])
+    assert listed['totp_qr'] == data['security']['totpQR'] and listed['require_totp'] is True
     assert access(lf, obj)[1]['requiresTOTP']
-    response, data = update(lf, 'a@example.com', key, securityType='none')
+    assert 'security' not in update(lf, 'a@example.com', key, requireApproval=True)[1]
+    assert owned_key(lf, 'a@example.com', obj['token'])['totp_secret'] == totp
+    response, data = update(lf, 'a@example.com', key, requireTotp=False, requireApproval=False)
     assert 'security' not in data
     listed = owned_key(lf, 'a@example.com', obj['token'])
     assert listed['totp_secret'] is None and listed['totp_qr'] is None
     assert access(lf, obj)[0]['statusCode'] == 200
 
 
-@pytest.mark.parametrize('fields', [{'name': ' '}, {'securityType': 'bogus'}, {'ttlHours': 0}, {'ttlHours': 'x'}])
+def test_totp_and_approval_together_need_code_before_request(lf):
+    _, created = create(lf, 'owner@example.com', requireTotp=True, requireApproval=True, notifyOnView=False, content='both')
+    obj, setup = created['object'], created['security']
+    response, data = access(lf, obj)
+    assert response['statusCode'] == 403 and data['requiresApproval'] and data['requiresTOTP']
+    base = {'token': obj['token'], 'secret': obj['accessSecret']}
+    assert call(lf, 'POST', '/api/access-requests', base)[0]['statusCode'] == 403
+    assert call(lf, 'POST', '/api/access-requests', {**base, 'totpCode': '000000'})[0]['statusCode'] == 403
+    lf.ses_client.send_email.assert_not_called()
+    response, data = call(lf, 'POST', '/api/access-requests', {**base, 'totpCode': setup['recoveryCodes'][0]})
+    assert response['statusCode'] == 201
+    sig = lf.ses_client.send_email.call_args.kwargs['Message']['Body']['Text']['Data'].split('?sig=')[1].split()[0]
+    call(lf, 'POST', f"/api/access-requests/{data['requestId']}/decision", {'sig': sig, 'decision': 'approve'})
+    response, result = access(lf, obj, requestId=data['requestId'])
+    assert response['statusCode'] == 200 and result['content'] == 'both'
+    used = setup['recoveryCodes'][0]
+    assert call(lf, 'POST', '/api/access-requests', {**base, 'totpCode': used})[0]['statusCode'] == 403
+
+
+def test_notify_flag_controls_access_email(lf):
+    _, quiet = create(lf, 'a@example.com', notifyOnView=False)
+    access(lf, quiet['object'])
+    lf.ses_client.send_email.assert_not_called()
+    _, loud = create(lf, 'a@example.com', notifyOnView=True)
+    access(lf, loud['object'])
+    lf.ses_client.send_email.assert_called_once()
+
+
+def test_legacy_security_type_objects_still_work(lf):
+    _, created = create(lf, 'a@example.com', securityType='totp')
+    key = owned_key(lf, 'a@example.com', created['object']['token'])['s3_key']
+    stored = json.loads(lf.s3_client.get_object(Bucket=lf.BUCKET_NAME, Key=key)['Body'].read())
+    totp = stored['totpSecret']
+    for field in ('notifyOnView', 'requireTotp', 'requireApproval'):
+        stored.pop(field)
+    stored['securityType'] = 'totp'
+    lf.s3_client.put_object(Bucket=lf.BUCKET_NAME, Key=key, Body=json.dumps(stored))
+    listed = owned_key(lf, 'a@example.com', created['object']['token'])
+    assert listed['require_totp'] is True and listed['notify_on_view'] is False
+    assert access(lf, created['object'])[1]['requiresTOTP']
+    assert 'security' not in update(lf, 'a@example.com', key, notifyOnView=True)[1]
+    assert owned_key(lf, 'a@example.com', created['object']['token'])['totp_secret'] == totp
+
+
+@pytest.mark.parametrize('fields', [{'name': ' '}, {'requireTotp': 'yes'}, {'ttlHours': 0}, {'ttlHours': 'x'}])
 def test_update_rejects_invalid_fields(lf, fields):
     _, created = create(lf, 'a@example.com')
     key = owned_key(lf, 'a@example.com', created['object']['token'])['s3_key']

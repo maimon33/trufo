@@ -2,12 +2,14 @@ import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import Layout from '../components/Layout'
 import TotpSetup from '../components/TotpSetup'
+import SecurityOptions from '../components/SecurityOptions'
 import { useAuth } from '../context/AuthContext'
 import { api } from '../lib/api'
-import type { CreateResult } from '../types'
+import type { CreateResult, SecurityFlags } from '../types'
 
 type ObjectType = 'string' | 'boolean' | 'toggle'
-type SecurityType = 'none' | 'basic' | 'totp' | 'approval'
+
+const NO_CHECKS: SecurityFlags = { notifyOnView: true, requireTotp: false, requireApproval: false }
 
 const TTL_OPTIONS = [
   { label: '1h',  hours: 1 },
@@ -25,7 +27,7 @@ export default function Create() {
   const [content, setContent] = useState('')
   const [boolValue, setBoolValue] = useState(true)
   const [ttlHours, setTtlHours] = useState(24)
-  const [security, setSecurity] = useState<SecurityType>('none')
+  const [security, setSecurity] = useState<SecurityFlags>(NO_CHECKS)
   const [oneTime, setOneTime] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
@@ -35,7 +37,7 @@ export default function Create() {
 
   const reset = () => {
     setName(''); setContent(''); setResult(null); setTotpInfo(null)
-    setType('string'); setSecurity('none'); setOneTime(false); setTtlHours(24)
+    setType('string'); setSecurity(NO_CHECKS); setOneTime(false); setTtlHours(24)
     setError(''); setCopied(false)
   }
 
@@ -57,7 +59,7 @@ export default function Create() {
         ownerEmail: auth.email,
         ownerName: auth.email,
         session: auth.session,
-        securityType: security,
+        ...security,
         oneTimeAccess: oneTime,
       })
 
@@ -114,7 +116,7 @@ export default function Create() {
             </button>
           </div>
 
-          {result.securityType === 'totp' && totpInfo && (
+          {result.requireTotp && totpInfo && (
             <>
               <div className="result-label" style={{ marginTop: '0.75rem' }}>Authenticator setup</div>
               <div style={{ marginBottom: '0.75rem' }}><TotpSetup secret={totpInfo.secret} uri={totpInfo.qr} /></div>
@@ -241,25 +243,7 @@ export default function Create() {
               <span className="toggle-slider" />
             </label>
           </div>
-          <div className="toggle-row">
-            <div>
-              <div className="toggle-row-label">Security</div>
-              <div className="toggle-row-sub">
-                {security === 'none' ? 'None' : security === 'basic' ? 'Email notification on access' : security === 'approval' ? 'You approve each view by email' : 'TOTP 2FA required'}
-              </div>
-            </div>
-            <select
-              className="input"
-              style={{ width: 'auto', padding: '0.35rem 0.5rem', fontSize: '0.82rem' }}
-              value={security}
-              onChange={e => setSecurity(e.target.value as SecurityType)}
-            >
-              <option value="none">None</option>
-              <option value="basic">Email alert</option>
-              <option value="totp">TOTP 2FA</option>
-              <option value="approval">Owner approval</option>
-            </select>
-          </div>
+          <SecurityOptions value={security} onChange={setSecurity} />
         </div>
 
         {error && <div className="alert alert-error">{error}</div>}

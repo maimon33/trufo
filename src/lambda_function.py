@@ -488,6 +488,56 @@ def generate_totp_secret() -> str:
 def totp_uri(name: str, secret: str) -> str:
     return f"otpauth://totp/Trufo:{quote(name)}?secret={secret}&issuer=Trufo"
 
+SECURITY_FIELDS = {'notifyOnView': 'notify', 'requireTotp': 'totp', 'requireApproval': 'approval'}
+
+def security_flags(obj: Dict[str, Any]) -> Dict[str, bool]:
+    """Objects created before 2026-12-03 store a single securityType instead of flags."""
+    if 'requireTotp' in obj:
+        return {flag: bool(obj.get(field)) for field, flag in SECURITY_FIELDS.items()}
+    legacy = obj.get('securityType', 'basic')
+    return {'notify': legacy == 'basic', 'totp': legacy == 'totp', 'approval': legacy == 'approval'}
+
+def security_label(obj: Dict[str, Any]) -> str:
+    return '+'.join(flag for flag, on in security_flags(obj).items() if on) or 'none'
+
+def requested_security(body: Dict[str, Any], current: Dict[str, bool]) -> Dict[str, bool]:
+    if not any(field in body for field in SECURITY_FIELDS) and 'securityType' in body:
+        return security_flags({'securityType': body['securityType']})
+    return {flag: bool(body[field]) if field in body else current[flag] for field, flag in SECURITY_FIELDS.items()}
+
+def apply_security(obj: Dict[str, Any], flags: Dict[str, bool]) -> Optional[Dict[str, Any]]:
+    """Store the flags; returns the new TOTP setup when TOTP was just turned on."""
+    had_totp = 'totpSecret' in obj and security_flags(obj)['totp']
+    obj.pop('securityType', None)
+    for field, flag in SECURITY_FIELDS.items():
+        obj[field] = flags[flag]
+    if not flags['totp']:
+        obj['totpSecret'] = None
+        obj['recoveryCodes'] = None
+        return None
+    if had_totp:
+        return None
+    obj['totpSecret'] = generate_totp_secret()
+    obj['recoveryCodes'] = generate_recovery_codes()
+    return {'totpSecret': obj['totpSecret'], 'totpQR': totp_uri(obj['name'], obj['totpSecret']),
+            'recoveryCodes': obj['recoveryCodes']}
+
+def check_totp(obj: Dict[str, Any], code: Optional[str]) -> Optional[Dict[str, Any]]:
+    """None when the code (or an unused backup code, which is consumed) is valid, else an error response."""
+    if not code:
+        return cors_response(403, {
+            'error': 'TOTP verification required',
+            'requiresTOTP': True,
+            'message': 'Enter your TOTP code from authenticator app or use a backup code'
+        })
+    recovery_codes = obj.get('recoveryCodes') or []
+    if verify_recovery_code(recovery_codes, code):
+        obj['recoveryCodes'] = recovery_codes
+        return None
+    if not verify_totp_token(obj['totpSecret'], code):
+        return cors_response(403, {'error': 'Invalid TOTP code or backup code', 'requiresTOTP': True})
+    return None
+
 def generate_recovery_codes(count: int = 8) -> List[str]:
     """Generate backup recovery codes"""
     codes = []
@@ -909,7 +959,9 @@ def list_user_secrets(body: Dict[str, Any]) -> Dict[str, Any]:
                         'name': obj_data.get('name', ''),
                         'access_secret': obj_access_secret,
                         'type': obj_data.get('type', 'string'),
-                        'security': obj_data.get('securityType', 'none'),
+                        'notify_on_view': security_flags(obj_data)['notify'],
+                        'require_totp': security_flags(obj_data)['totp'],
+                        'require_approval': security_flags(obj_data)['approval'],
                         'ttl': obj_data.get('ttl'),
                         'preview': preview,
                         'created': obj_created,
@@ -917,8 +969,8 @@ def list_user_secrets(body: Dict[str, Any]) -> Dict[str, Any]:
                         'access_count': obj_data.get('hitCount', 0),
                         'access_url': f"{get_base_url()}/access/{obj_token}?secret={obj_access_secret}",
                         's3_key': obj['Key'],
-                        'totp_secret': obj_data.get('totpSecret') if obj_data.get('securityType') == 'totp' else None,
-                        'totp_qr': totp_uri(obj_data.get('name', ''), obj_data['totpSecret']) if obj_data.get('securityType') == 'totp' and obj_data.get('totpSecret') else None,
+                        'totp_secret': obj_data.get('totpSecret') if security_flags(obj_data)['totp'] else None,
+                        'totp_qr': totp_uri(obj_data.get('name', ''), obj_data['totpSecret']) if security_flags(obj_data)['totp'] and obj_data.get('totpSecret') else None,
                     }
 
                     secrets.append(secret_info)
@@ -1016,21 +1068,11 @@ def create_object(body: Dict[str, Any]) -> Dict[str, Any]:
     token = secrets.token_hex(16)
     ttl = int(time.time() + (ttl_hours * 3600)) * 1000  # Convert to milliseconds
 
-    # Get security type and generate appropriate security data
-    security_type = body.get('securityType', 'basic')
-    totp_secret = None
-    recovery_codes = None
-
-    if security_type == 'totp':
-        totp_secret = generate_totp_secret()
-        recovery_codes = generate_recovery_codes()
-
     # Prepare object data
     object_data = {
         'id': object_id,
         'name': body['name'],
         'type': body['type'],
-        'securityType': security_type,
         'content': encrypt_content(body['content']),
         'ttl': ttl,
         'token': token,
@@ -1040,9 +1082,8 @@ def create_object(body: Dict[str, Any]) -> Dict[str, Any]:
         'createdAt': int(time.time() * 1000),
         'lastHit': None,
         'oneTimeAccess': body.get('oneTimeAccess', False),
-        'totpSecret': totp_secret,
-        'recoveryCodes': recovery_codes
     }
+    totp_setup = apply_security(object_data, requested_security(body, security_flags({})))
 
     # Store in S3
     try:
@@ -1078,7 +1119,9 @@ def create_object(body: Dict[str, Any]) -> Dict[str, Any]:
                 'accessSecret': access_secret,
                 'name': body['name'],
                 'type': body['type'],
-                'securityType': security_type,
+                'notifyOnView': object_data['notifyOnView'],
+                'requireTotp': object_data['requireTotp'],
+                'requireApproval': object_data['requireApproval'],
                 'oneTimeAccess': body.get('oneTimeAccess', False),
                 'hitCount': 0,
                 'createdAt': object_data['createdAt'],
@@ -1088,19 +1131,15 @@ def create_object(body: Dict[str, Any]) -> Dict[str, Any]:
         }
 
         # Include security data only on creation (show once)
-        if security_type == 'totp' and totp_secret and recovery_codes:
-            response_data['security'] = {
-                'totpSecret': totp_secret,
-                'totpQR': totp_uri(body['name'], totp_secret),
-                'recoveryCodes': recovery_codes
-            }
+        if totp_setup:
+            response_data['security'] = totp_setup
 
         # Track metrics for object creation
         content_size = len(str(body.get('content', '')).encode('utf-8'))
         track_metrics('ObjectCreated',
                      email=normalized_email,
                      object_type=body['type'],
-                     security_type=security_type,
+                     security_type=security_label(object_data),
                      content_size=content_size)
 
         return cors_response(201, response_data)
@@ -1122,7 +1161,7 @@ def get_object_info(token: str) -> Dict[str, Any]:
         return cors_response(200, {
             'oneTimeAccess': object_data.get('oneTimeAccess', False),
             'type': object_data.get('type'),
-            'securityType': object_data.get('securityType', 'none')
+            'securityType': security_label(object_data)
         })
     except s3_client.exceptions.NoSuchKey:
         return cors_response(404, {'error': 'Object not found or invalid token'})
@@ -1158,11 +1197,18 @@ def create_access_request(body: Dict[str, Any], source_ip: Optional[str]) -> Dic
         return cors_response(400, {'error': 'Token and secret are required'})
 
     try:
-        _, object_data, error = load_shared_object(token, secret)
+        token_data, object_data, error = load_shared_object(token, secret)
         if error:
             return error
-        if object_data.get('securityType') != 'approval':
+        flags = security_flags(object_data)
+        if not flags['approval']:
             return cors_response(400, {'error': 'This secret does not require approval'})
+        if flags['totp']:
+            totp_error = check_totp(object_data, body.get('totpCode'))
+            if totp_error:
+                return totp_error
+            s3_client.put_object(Bucket=BUCKET_NAME, Key=token_data['s3_key'],
+                                 Body=json.dumps(object_data), ContentType='application/json')
 
         pending = get_auth_record('approval-pending', token)
         if pending and time.time() < pending['expires']:
@@ -1270,15 +1316,17 @@ def get_object(query_params: Dict[str, Any]) -> Dict[str, Any]:
         if name and object_data['name'] != name:
             return cors_response(404, {'error': 'Object not found or invalid token'})
 
-        security_type = object_data.get('securityType', 'basic')
+        flags = security_flags(object_data)
         one_time = object_data.get('oneTimeAccess', False)
-        notify_owner = security_type == 'basic' and object_data['ownerEmail'] != 'anonymous@trufo.local'
+        notify_owner = flags['notify'] and object_data['ownerEmail'] != 'anonymous@trufo.local'
 
-        if security_type == 'approval':
+        # With both checks, the TOTP code is verified when the approval request is made.
+        if flags['approval']:
             request_id = query_params.get('requestId')
             approval = get_auth_record('approval', request_id) if request_id else None
             if not approval or approval['token'] != token or time.time() > approval['expires']:
-                return cors_response(403, {'error': 'Owner approval required', 'requiresApproval': True})
+                return cors_response(403, {'error': 'Owner approval required', 'requiresApproval': True,
+                                           'requiresTOTP': flags['totp']})
             if approval['status'] == 'pending':
                 return cors_response(202, {'status': 'pending', 'expires': approval['expires']})
             if approval['status'] == 'denied':
@@ -1288,23 +1336,10 @@ def get_object(query_params: Dict[str, Any]) -> Dict[str, Any]:
                 return cors_response(403, {'error': 'Owner approval required', 'requiresApproval': True})
             delete_auth_record('approval', request_id)
 
-        elif security_type == 'totp':
-            # Handle TOTP and recovery codes
-            if not totp_code:
-                return cors_response(403, {
-                    'error': 'TOTP verification required',
-                    'requiresTOTP': True,
-                    'message': 'Enter your TOTP code from authenticator app or use a backup code'
-                })
-
-            # Check if it's a recovery code first
-            recovery_codes = object_data.get('recoveryCodes', [])
-            if verify_recovery_code(recovery_codes, totp_code):
-                # Update object with remaining codes
-                object_data['recoveryCodes'] = recovery_codes
-                print(f"Recovery code used. Remaining codes: {len(recovery_codes)}")
-            elif not verify_totp_token(object_data['totpSecret'], totp_code):
-                return cors_response(403, {'error': 'Invalid TOTP code or backup code'})
+        elif flags['totp']:
+            totp_error = check_totp(object_data, totp_code)
+            if totp_error:
+                return totp_error
 
         if one_time and not claim_once(f'one-time-{token}'):
             return cors_response(404, {'error': 'Object not found or invalid token'})
@@ -1349,7 +1384,7 @@ def get_object(query_params: Dict[str, Any]) -> Dict[str, Any]:
         track_metrics('ObjectAccessed',
                      email=object_data.get('ownerEmail'),
                      object_type=object_data.get('type'),
-                     security_type=object_data.get('securityType', 'none'))
+                     security_type=security_label(object_data))
 
         if query_params.get('raw') == 'true':
             return cors_response(200, str(response_content), content_type='text/plain')
@@ -1557,7 +1592,7 @@ def list_user_objects(body: Dict[str, Any]) -> Dict[str, Any]:
                             'id': obj_data.get('id'),
                             'name': obj_data.get('name'),
                             'type': obj_data.get('type'),
-                            'securityType': obj_data.get('securityType', 'none'),
+                            'securityType': security_label(obj_data),
                             'createdAt': obj_created,
                             'ttl': obj_data.get('ttl'),
                             'hitCount': obj_data.get('hitCount', 0),
@@ -1635,7 +1670,7 @@ def delete_user_object(body: Dict[str, Any]) -> Dict[str, Any]:
         track_metrics('ObjectDeleted',
                      email=normalized_email,
                      object_type=obj_data.get('type'),
-                     security_type=obj_data.get('securityType', 'none'))
+                     security_type=security_label(obj_data))
 
         return cors_response(200, {
             'success': True,
@@ -1677,7 +1712,7 @@ def get_object_content(body: Dict[str, Any]) -> Dict[str, Any]:
         return cors_response(500, {'error': 'Failed to get content'})
 
 def update_object(body: Dict[str, Any]) -> Dict[str, Any]:
-    """Update an owned object's name, content, expiry, one-time access or security — STRICT AUTH REQUIRED"""
+    """Update an owned object's name, content, expiry, one-time access or security flags — STRICT AUTH REQUIRED"""
     is_valid, error_msg, normalized_email = verify_user_auth(body)
     if not is_valid:
         return cors_response(401, {'error': error_msg})
@@ -1690,8 +1725,8 @@ def update_object(body: Dict[str, Any]) -> Dict[str, Any]:
         return cors_response(400, {'error': 'Content too large. Maximum size is 1MB.'})
     if 'name' in body and not str(body['name']).strip():
         return cors_response(400, {'error': 'Name cannot be empty'})
-    if 'securityType' in body and body['securityType'] not in ('none', 'basic', 'totp', 'approval'):
-        return cors_response(400, {'error': 'Invalid security type'})
+    if any(field in body and not isinstance(body[field], bool) for field in SECURITY_FIELDS):
+        return cors_response(400, {'error': 'Security options must be true or false'})
     if 'ttlHours' in body:
         try:
             ttl_hours = float(body['ttlHours'])
@@ -1723,20 +1758,7 @@ def update_object(body: Dict[str, Any]) -> Dict[str, Any]:
         if 'oneTimeAccess' in body:
             obj_data['oneTimeAccess'] = bool(body['oneTimeAccess'])
 
-        security = None
-        if 'securityType' in body and body['securityType'] != obj_data.get('securityType'):
-            obj_data['securityType'] = body['securityType']
-            if body['securityType'] == 'totp':
-                obj_data['totpSecret'] = generate_totp_secret()
-                obj_data['recoveryCodes'] = generate_recovery_codes()
-                security = {
-                    'totpSecret': obj_data['totpSecret'],
-                    'totpQR': totp_uri(obj_data['name'], obj_data['totpSecret']),
-                    'recoveryCodes': obj_data['recoveryCodes'],
-                }
-            else:
-                obj_data['totpSecret'] = None
-                obj_data['recoveryCodes'] = None
+        security = apply_security(obj_data, requested_security(body, security_flags(obj_data)))
 
         s3_client.put_object(
             Bucket=BUCKET_NAME,
@@ -1774,7 +1796,7 @@ def regenerate_recovery_codes(body: Dict[str, Any]) -> Dict[str, Any]:
         obj_data = json.loads(obj_response['Body'].read())
         if obj_data.get('ownerEmail') != normalized_email:
             return cors_response(403, {'error': 'Access denied'})
-        if obj_data.get('securityType') != 'totp':
+        if not security_flags(obj_data)['totp']:
             return cors_response(400, {'error': 'This secret does not use TOTP'})
         if obj_data.get('ttl', 0) <= int(time.time() * 1000):
             return cors_response(410, {'error': 'Object has expired'})

@@ -81,7 +81,7 @@ function SecretCard({
           <div className="secret-footer">
             <TypeBadge type={secret.type} />
             {secret.one_time && <span className="badge badge-1time">1×</span>}
-            {secret.security === 'totp' && (
+            {secret.require_totp && (
               <button
                 className="badge badge-totp"
                 style={{ border: 'none', cursor: 'pointer' }}
