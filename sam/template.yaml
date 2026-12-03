@@ -202,6 +202,15 @@ Resources:
                 Action:
                   - cloudwatch:PutMetricData
                 Resource: '*'
+        - PolicyName: SecretsAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource:
+                  - !Ref TrufoEncryptionSecret
+                  - !Ref TrufoSessionSecret
 
   # Lambda function
   TrufoLambdaFunction:
@@ -219,8 +228,8 @@ Resources:
         Variables:
           S3_BUCKET_NAME: !Ref TrufoStorageBucket
           FROM_EMAIL: !Ref FromEmail
-          ENCRYPTION_KEY: !Sub '{{resolve:secretsmanager:${TrufoEncryptionSecret}:SecretString:encryptionKey}}'
-          SESSION_SIGNING_KEY: !Sub '{{resolve:secretsmanager:${TrufoSessionSecret}:SecretString:sessionSigningKey}}'
+          ENCRYPTION_SECRET_ARN: !Ref TrufoEncryptionSecret
+          SESSION_SECRET_ARN: !Ref TrufoSessionSecret
           SES_CONFIGURATION_SET: !If [HasSESDomain, !Sub '${AWS::StackName}-trufo-config-set', '']
       Events:
         TrufoApiRoot:

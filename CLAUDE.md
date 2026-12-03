@@ -20,6 +20,7 @@ Live at `https://trufo.maimons.dev` (PWA at `/app/`), stack `trufo-api` in us-ea
 - Approval: viewer POSTs `/api/access-requests`, owner gets an email link `/app/approve/{id}?sig=HMAC(SESSION_SIGNING_KEY, approval:{id})` and decides with a POST (never a GET, so mail scanners can't approve); viewer polls `/api/objects?…&requestId=` (202 while pending). One approval = one view; requests live 15 min under `auth/`. With TOTP too, the code is checked when the request is made (no email without it), and the approved view skips TOTP.
 - One-time reads and approved views are made atomic with `claim_once` (S3 `IfNoneMatch='*'` marker under `auth/claim/`).
 - Magic-link `returnUrl` must be same-origin or a relative path.
+- `SESSION_SIGNING_KEY` / `ENCRYPTION_KEY` are fetched from Secrets Manager at cold start via `_load_key` (env holds only the secret ARNs: `SESSION_SECRET_ARN`, `ENCRYPTION_SECRET_ARN`), so the values aren't exposed by `GetFunctionConfiguration`. A direct env var of the same name still wins (tests/local).
 
 ## Storage
 - `users/{md5(email)}/{type}/{objectId}.json` — object payload; `tokens/{token}.json` — `{s3_key}` index

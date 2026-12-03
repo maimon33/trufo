@@ -75,12 +75,31 @@ def _serve_pwa(file_path: str) -> Dict[str, Any]:
 # AWS clients
 s3_client = boto3.client('s3')
 cloudwatch_client = boto3.client('cloudwatch')
+secretsmanager_client = boto3.client('secretsmanager')
 
 # Configuration
 BUCKET_NAME = os.environ.get('S3_BUCKET_NAME', 'trufo-storage')
 FROM_EMAIL = os.environ.get('FROM_EMAIL', 'noreply@trufo.com')
-ENCRYPTION_KEY = os.environ.get('ENCRYPTION_KEY', '')
-SESSION_SIGNING_KEY = os.environ.get('SESSION_SIGNING_KEY', '')
+
+def _load_key(env_name: str, arn_env: str, json_key: str) -> str:
+    """Resolve a signing/encryption key. A direct env var (tests, local) wins;
+    otherwise fetch from Secrets Manager at cold start by ARN, so the value is
+    never exposed through the Lambda's environment configuration."""
+    direct = os.environ.get(env_name, '')
+    if direct:
+        return direct
+    arn = os.environ.get(arn_env, '')
+    if not arn:
+        return ''
+    try:
+        secret = secretsmanager_client.get_secret_value(SecretId=arn)
+        return json.loads(secret['SecretString']).get(json_key, '')
+    except Exception as e:
+        print(f"Failed to load secret {arn_env}: {e}")
+        return ''
+
+ENCRYPTION_KEY = _load_key('ENCRYPTION_KEY', 'ENCRYPTION_SECRET_ARN', 'encryptionKey')
+SESSION_SIGNING_KEY = _load_key('SESSION_SIGNING_KEY', 'SESSION_SECRET_ARN', 'sessionSigningKey')
 MAX_OTP_ATTEMPTS = 5
 RESEND_INTERVAL_SECONDS = 60
 APPROVAL_WINDOW_SECONDS = 900

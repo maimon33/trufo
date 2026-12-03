@@ -35,6 +35,16 @@
 
 ## Session Log
 
+### 2026-12-03 — C1 (CRITICAL) applied to LIVE IAM — deploy role scoped
+- The GitHub deploy role `trufo-github-actions-role-prod` had an inline policy of `iam:*` (+14 other `service:*`) on `Resource:"*"`, assumable from any ref (`sub: repo:maimon33/trufo:*`). Not in IaC.
+- Applied the repo's `iam/github-deploy-policy.json` (scoped to `trufo-api-*`) as the inline policy `trufo-github-actions-policy`, and tightened trust `sub` to exactly `repo:maimon33/trufo:ref:refs/heads/main`. CI only assumes it in the deploy job on push to main, so no CI breakage expected.
+- Original admin policy backed up (scratchpad `c1-backup/inline-policy.CURRENT.json`). Follow-ups: M2 (add a permissions boundary so the role can't escalate via `role/trufo-api-*`), and confirm the next prod deploy succeeds under the scoped policy.
+
+### 2026-12-03 — H1: move auth keys out of the Lambda environment (branch `security/h1-keys-runtime-fetch`)
+- `SESSION_SIGNING_KEY`/`ENCRYPTION_KEY` were plaintext env vars (readable via `lambda:GetFunctionConfiguration`).
+- `_load_key` now fetches them from Secrets Manager at cold start by ARN; env holds only `SESSION_SECRET_ARN`/`ENCRYPTION_SECRET_ARN`. Direct env var of the same name still wins (tests/local). Added `secretsmanager:GetSecretValue` on the two secret ARNs to the Lambda role.
+- No rotation (per decision): existing sessions and share links keep working. Rotation remains a later option if the keys are considered exposed.
+
 ### 2026-12-03 — Security fixes and cleanup (branch `security-fixes`)
 - Removed unauthenticated routes (`/api/user-objects`, `DELETE /api/objects`, `/api/toggle`, `/api/check-auth`, `/api/cleanup`) and dead helpers.
 - `ENCRYPTION_KEY` moved to a generated Secrets Manager secret; cert ARN and admin email no longer hard-coded (new CI secret `CERTIFICATE_ARN`).
