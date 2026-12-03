@@ -1,4 +1,4 @@
-import type { Secret, CreateResult, AccessResult, AccessRequest } from '../types'
+import type { Secret, CreateResult, AccessResult, AccessRequest, SecretUpdate } from '../types'
 
 const API_BASE = import.meta.env.VITE_API_URL || ''
 
@@ -106,10 +106,10 @@ export const api = {
       body: JSON.stringify({ email, session, s3Key }),
     }),
 
-  updateObject: (email: string, session: string, s3Key: string, content: string | boolean) =>
-    request<{ success: boolean }>('/api/update-object', {
+  updateObject: (email: string, session: string, s3Key: string, fields: SecretUpdate) =>
+    request<{ success: boolean; security?: { totpSecret: string; totpQR: string; recoveryCodes: string[] } }>('/api/update-object', {
       method: 'POST',
-      body: JSON.stringify({ email, session, s3Key, content }),
+      body: JSON.stringify({ email, session, s3Key, ...fields }),
     }),
 
   regenerateRecoveryCodes: (email: string, session: string, s3Key: string) =>

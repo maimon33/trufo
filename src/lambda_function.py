@@ -9,7 +9,7 @@ import html
 import secrets
 import mimetypes
 from datetime import datetime, timedelta
-from urllib.parse import parse_qs, unquote, urlencode, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
 import os
 from typing import Dict, Any, Optional, Tuple, List
 
@@ -485,6 +485,9 @@ def generate_totp_secret() -> str:
     """Generate TOTP secret"""
     return base64.b32encode(secrets.token_bytes(20)).decode()
 
+def totp_uri(name: str, secret: str) -> str:
+    return f"otpauth://totp/Trufo:{quote(name)}?secret={secret}&issuer=Trufo"
+
 def generate_recovery_codes(count: int = 8) -> List[str]:
     """Generate backup recovery codes"""
     codes = []
@@ -915,6 +918,7 @@ def list_user_secrets(body: Dict[str, Any]) -> Dict[str, Any]:
                         'access_url': f"{get_base_url()}/access/{obj_token}?secret={obj_access_secret}",
                         's3_key': obj['Key'],
                         'totp_secret': obj_data.get('totpSecret') if obj_data.get('securityType') == 'totp' else None,
+                        'totp_qr': totp_uri(obj_data.get('name', ''), obj_data['totpSecret']) if obj_data.get('securityType') == 'totp' and obj_data.get('totpSecret') else None,
                     }
 
                     secrets.append(secret_info)
@@ -1085,10 +1089,9 @@ def create_object(body: Dict[str, Any]) -> Dict[str, Any]:
 
         # Include security data only on creation (show once)
         if security_type == 'totp' and totp_secret and recovery_codes:
-            qr_url = f"otpauth://totp/Trufo:{body['name']}?secret={totp_secret}&issuer=Trufo"
             response_data['security'] = {
                 'totpSecret': totp_secret,
-                'totpQR': qr_url,
+                'totpQR': totp_uri(body['name'], totp_secret),
                 'recoveryCodes': recovery_codes
             }
 
@@ -1674,19 +1677,28 @@ def get_object_content(body: Dict[str, Any]) -> Dict[str, Any]:
         return cors_response(500, {'error': 'Failed to get content'})
 
 def update_object(body: Dict[str, Any]) -> Dict[str, Any]:
-    """Update content of an owned object — STRICT AUTH REQUIRED"""
+    """Update an owned object's name, content, expiry, one-time access or security — STRICT AUTH REQUIRED"""
     is_valid, error_msg, normalized_email = verify_user_auth(body)
     if not is_valid:
         return cors_response(401, {'error': error_msg})
 
     s3_key = body.get('s3Key')
-    new_content = body.get('content')
+    if not s3_key:
+        return cors_response(400, {'error': 'S3 key is required'})
 
-    if not s3_key or new_content is None:
-        return cors_response(400, {'error': 'S3 key and content are required'})
-
-    if len(str(new_content).encode('utf-8')) > 1024 * 1024:
+    if 'content' in body and len(str(body['content']).encode('utf-8')) > 1024 * 1024:
         return cors_response(400, {'error': 'Content too large. Maximum size is 1MB.'})
+    if 'name' in body and not str(body['name']).strip():
+        return cors_response(400, {'error': 'Name cannot be empty'})
+    if 'securityType' in body and body['securityType'] not in ('none', 'basic', 'totp', 'approval'):
+        return cors_response(400, {'error': 'Invalid security type'})
+    if 'ttlHours' in body:
+        try:
+            ttl_hours = float(body['ttlHours'])
+        except (ValueError, TypeError):
+            return cors_response(400, {'error': 'Invalid TTL value'})
+        if ttl_hours <= 0 or ttl_hours > 24 * 365:
+            return cors_response(400, {'error': 'TTL must be between 0.1 and 8760 hours (365 days)'})
 
     user_hash = hashlib.md5(normalized_email.encode()).hexdigest()
     if not s3_key.startswith(f"users/{user_hash}/"):
@@ -1702,7 +1714,29 @@ def update_object(body: Dict[str, Any]) -> Dict[str, Any]:
         if obj_data.get('ttl', 0) <= int(time.time() * 1000):
             return cors_response(410, {'error': 'Object has expired'})
 
-        obj_data['content'] = encrypt_content(new_content)
+        if 'content' in body:
+            obj_data['content'] = encrypt_content(body['content'])
+        if 'name' in body:
+            obj_data['name'] = str(body['name']).strip()
+        if 'ttlHours' in body:
+            obj_data['ttl'] = int(time.time() + ttl_hours * 3600) * 1000
+        if 'oneTimeAccess' in body:
+            obj_data['oneTimeAccess'] = bool(body['oneTimeAccess'])
+
+        security = None
+        if 'securityType' in body and body['securityType'] != obj_data.get('securityType'):
+            obj_data['securityType'] = body['securityType']
+            if body['securityType'] == 'totp':
+                obj_data['totpSecret'] = generate_totp_secret()
+                obj_data['recoveryCodes'] = generate_recovery_codes()
+                security = {
+                    'totpSecret': obj_data['totpSecret'],
+                    'totpQR': totp_uri(obj_data['name'], obj_data['totpSecret']),
+                    'recoveryCodes': obj_data['recoveryCodes'],
+                }
+            else:
+                obj_data['totpSecret'] = None
+                obj_data['recoveryCodes'] = None
 
         s3_client.put_object(
             Bucket=BUCKET_NAME,
@@ -1711,7 +1745,10 @@ def update_object(body: Dict[str, Any]) -> Dict[str, Any]:
             ContentType='application/json'
         )
 
-        return cors_response(200, {'success': True})
+        response = {'success': True}
+        if security:
+            response['security'] = security
+        return cors_response(200, response)
 
     except s3_client.exceptions.NoSuchKey:
         return cors_response(404, {'error': 'Object not found'})
