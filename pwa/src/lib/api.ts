@@ -1,6 +1,12 @@
-import type { Secret, CreateResult, AccessResult } from '../types'
+import type { Secret, CreateResult, AccessResult, AccessRequest } from '../types'
 
 const API_BASE = import.meta.env.VITE_API_URL || ''
+
+export class ApiError extends Error {
+  constructor(message: string, public data: Record<string, unknown>) {
+    super(message)
+  }
+}
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
@@ -8,7 +14,7 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
     ...options,
   })
   const data = await res.json()
-  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`)
+  if (!res.ok) throw new ApiError(data.error || `HTTP ${res.status}`, data)
   return data as T
 }
 
@@ -65,12 +71,28 @@ export const api = {
       body: JSON.stringify(data),
     }),
 
-  accessObject: (token: string, secret?: string, totpCode?: string) => {
+  accessObject: (token: string, secret?: string, totpCode?: string, requestId?: string) => {
     const params = new URLSearchParams({ token })
     if (secret) params.set('secret', secret)
     if (totpCode) params.set('totpCode', totpCode)
+    if (requestId) params.set('requestId', requestId)
     return request<AccessResult>(`/api/objects?${params}`)
   },
+
+  requestAccess: (token: string, secret: string) =>
+    request<{ requestId: string; expires: number }>('/api/access-requests', {
+      method: 'POST',
+      body: JSON.stringify({ token, secret }),
+    }),
+
+  getAccessRequest: (requestId: string, sig: string) =>
+    request<AccessRequest>(`/api/access-requests/${encodeURIComponent(requestId)}?${new URLSearchParams({ sig })}`),
+
+  decideAccessRequest: (requestId: string, sig: string, decision: 'approve' | 'deny') =>
+    request<{ status: string }>(`/api/access-requests/${encodeURIComponent(requestId)}/decision`, {
+      method: 'POST',
+      body: JSON.stringify({ sig, decision }),
+    }),
 
   deleteObject: (email: string, session: string, objectId: string, s3Key: string) =>
     request<{ success: boolean }>('/api/delete-object', {

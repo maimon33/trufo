@@ -78,9 +78,39 @@ FROM_EMAIL = os.environ.get('FROM_EMAIL', 'noreply@trufo.com')
 ENCRYPTION_KEY = os.environ.get('ENCRYPTION_KEY', '')
 SESSION_SIGNING_KEY = os.environ.get('SESSION_SIGNING_KEY', '')
 MAX_OTP_ATTEMPTS = 5
+RESEND_INTERVAL_SECONDS = 60
+APPROVAL_WINDOW_SECONDS = 900
 
 # AWS SES client
 ses_client = boto3.client('ses')
+
+def list_all(prefix: str) -> Dict[str, Any]:
+    """list_objects_v2 across every page, in the same shape as a single response."""
+    paginator = s3_client.get_paginator('list_objects_v2')
+    contents = [obj for page in paginator.paginate(Bucket=BUCKET_NAME, Prefix=prefix) for obj in page.get('Contents', [])]
+    return {'Contents': contents}
+
+def claim_once(name: str) -> bool:
+    """Atomically record that something happened; False if it already did."""
+    try:
+        s3_client.put_object(Bucket=BUCKET_NAME, Key=_auth_record_key('claim', name), Body=b'{}', IfNoneMatch='*')
+        return True
+    except s3_client.exceptions.ClientError as e:
+        if e.response['Error']['Code'] in ('PreconditionFailed', 'ConditionalRequestConflict'):
+            return False
+        raise
+
+def is_resend_throttled(channel: str, normalized_email: str) -> bool:
+    """True if this channel already emailed this address within RESEND_INTERVAL_SECONDS."""
+    email_hash = hashlib.md5(normalized_email.encode()).hexdigest()
+    record = get_auth_record(f'throttle-{channel}', email_hash)
+    if record and time.time() - record['last_sent'] < RESEND_INTERVAL_SECONDS:
+        return True
+    put_auth_record(f'throttle-{channel}', email_hash, {'last_sent': time.time()})
+    return False
+
+def approval_signature(request_id: str) -> str:
+    return hmac.new(SESSION_SIGNING_KEY.encode(), f'approval:{request_id}'.encode(), hashlib.sha256).hexdigest()
 
 def _auth_record_key(kind: str, identifier: str) -> str:
     return f'auth/{kind}/{identifier}.json'
@@ -319,6 +349,13 @@ def lambda_handler(event, context):
             return send_magic_link(body)
         elif path == '/api/verify-magic-link' and method == 'POST':
             return verify_magic_link(body)
+        elif path == '/api/access-requests' and method == 'POST':
+            source_ip = event.get('requestContext', {}).get('identity', {}).get('sourceIp')
+            return create_access_request(body, source_ip)
+        elif path.startswith('/api/access-requests/') and path.endswith('/decision') and method == 'POST':
+            return decide_access_request(path[len('/api/access-requests/'):-len('/decision')], body)
+        elif path.startswith('/api/access-requests/') and method == 'GET':
+            return get_access_request(path[len('/api/access-requests/'):], query_params)
         elif path.startswith('/api/info/') and method == 'GET':
             token = path.split('/api/info/')[1]
             return get_object_info(token)
@@ -332,7 +369,7 @@ def lambda_handler(event, context):
 def cors_response(status_code: int, data: Dict[str, Any], content_type: str = 'application/json') -> Dict[str, Any]:
     """Helper to create CORS-enabled response"""
     headers = {
-        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Origin': get_base_url(),
         'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
         'Access-Control-Allow-Headers': 'Content-Type, Authorization',
         'Content-Type': content_type
@@ -461,8 +498,9 @@ def verify_recovery_code(stored_codes: List[str], provided_code: str) -> bool:
     if len(formatted_code) == 8:
         formatted_code = f"{formatted_code[:4]}-{formatted_code[4:]}"
 
-    if formatted_code in stored_codes:
-        stored_codes.remove(formatted_code)  # One-time use
+    match = next((c for c in stored_codes if hmac.compare_digest(c, formatted_code)), None)
+    if match:
+        stored_codes.remove(match)  # One-time use
         return True
     return False
 
@@ -477,7 +515,7 @@ def verify_totp_token(secret: str, token: str) -> bool:
     for i in range(-1, 2):  # Check current and ±1 window
         time_window = current_time + i
         expected_token = generate_totp_for_time(secret, time_window)
-        if expected_token == token:
+        if hmac.compare_digest(expected_token, token):
             return True
 
     return False
@@ -578,7 +616,7 @@ def check_user_has_active_secrets(email: str) -> bool:
 
         # List all objects for this user
         user_prefix = generate_s3_key(email, "", "").split('/')[0] + '/' + generate_s3_key(email, "", "").split('/')[1] + '/'
-        response = s3_client.list_objects_v2(Bucket=BUCKET_NAME, Prefix=user_prefix)
+        response = list_all(user_prefix)
 
         if 'Contents' not in response:
             return False
@@ -630,6 +668,9 @@ def send_email_validation(body: Dict[str, Any]) -> Dict[str, Any]:
             return cors_response(429, {'error': 'Rate limited. Please try again later.'})
     else:
         print(f"Existing user with active secrets, skipping behavioral analysis: {email}")
+
+    if is_resend_throttled('otp', normalized_email):
+        return cors_response(429, {'error': 'Please wait a minute before requesting another code.'})
 
     # Generate 6-digit code
     code = str(secrets.randbelow(900000) + 100000)
@@ -718,6 +759,9 @@ def send_magic_link(body: Dict[str, Any]) -> Dict[str, Any]:
         normalized_email = normalize_email(email)
     except ValueError as e:
         return cors_response(400, {'error': str(e)})
+
+    if is_resend_throttled('magic', normalized_email):
+        return cors_response(429, {'error': 'Please wait a minute before requesting another link.'})
 
     # Generate magic link token
     magic_token = secrets.token_urlsafe(32)
@@ -821,11 +865,7 @@ def list_user_secrets(body: Dict[str, Any]) -> Dict[str, Any]:
         user_hash = hashlib.md5(normalized_email.encode()).hexdigest()
 
         # List all objects for this user (use correct prefix structure)
-        response = s3_client.list_objects_v2(
-            Bucket=BUCKET_NAME,
-            Prefix=f'users/{user_hash}/',
-            MaxKeys=1000
-        )
+        response = list_all(f'users/{user_hash}/')
 
         current_time = int(time.time() * 1000)
         secrets = []
@@ -900,10 +940,7 @@ def count_user_objects(email: str) -> int:
         current_time = int(time.time() * 1000)
 
         # List all objects for this user
-        response = s3_client.list_objects_v2(
-            Bucket=BUCKET_NAME,
-            Prefix=f'users/{user_hash}/'
-        )
+        response = list_all(f'users/{user_hash}/')
 
         count = 0
         if 'Contents' in response:
@@ -1087,6 +1124,125 @@ def get_object_info(token: str) -> Dict[str, Any]:
         return cors_response(500, {'error': 'Failed to retrieve object info'})
 
 
+def load_shared_object(token: str, secret: str):
+    """Resolve a share link to (token_data, object_data, None), or (None, None, error_response).
+    Every shared link requires its per-object secret; "none" security means no
+    second factor, never that the URL token alone is sufficient."""
+    token_key = f"tokens/{token}.json"
+    token_data = json.loads(s3_client.get_object(Bucket=BUCKET_NAME, Key=token_key)['Body'].read())
+    object_data = json.loads(s3_client.get_object(Bucket=BUCKET_NAME, Key=token_data['s3_key'])['Body'].read())
+
+    expected_secret = generate_object_secret(token, object_data['ownerEmail'], object_data.get('createdAt', 0))
+    if not hmac.compare_digest(str(secret), expected_secret):
+        return None, None, cors_response(403, {'error': 'Invalid secret for this object'})
+
+    if object_data['ttl'] <= int(time.time() * 1000):
+        s3_client.delete_object(Bucket=BUCKET_NAME, Key=token_data['s3_key'])
+        s3_client.delete_object(Bucket=BUCKET_NAME, Key=token_key)
+        return None, None, cors_response(410, {'error': 'Object has expired and has been deleted'})
+
+    return token_data, object_data, None
+
+def create_access_request(body: Dict[str, Any], source_ip: Optional[str]) -> Dict[str, Any]:
+    """Viewer asks the owner of an approval-protected secret for one view."""
+    token = body.get('token')
+    secret = body.get('secret')
+    if not token or not secret:
+        return cors_response(400, {'error': 'Token and secret are required'})
+
+    try:
+        _, object_data, error = load_shared_object(token, secret)
+        if error:
+            return error
+        if object_data.get('securityType') != 'approval':
+            return cors_response(400, {'error': 'This secret does not require approval'})
+
+        pending = get_auth_record('approval-pending', token)
+        if pending and time.time() < pending['expires']:
+            return cors_response(429, {'error': 'A request is already waiting for the owner. Try again later.'})
+
+        request_id = secrets.token_urlsafe(24)
+        expires = time.time() + APPROVAL_WINDOW_SECONDS
+        put_auth_record('approval', request_id, {
+            'token': token, 'status': 'pending', 'expires': expires,
+            'requestedAt': time.time(), 'sourceIp': source_ip,
+        })
+        put_auth_record('approval-pending', token, {'requestId': request_id, 'expires': expires})
+
+        link = f"{get_base_url()}/app/approve/{request_id}?sig={approval_signature(request_id)}"
+        name = object_data['name']
+        text = (f'Someone opened your Trufo secret "{name}" and is asking to view it.\n\n'
+                f'Review the request: {link}\n\nThe request expires in 15 minutes. If you do nothing, nothing is shared.')
+        html_body = f"""
+        <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+            <h2 style="color: #667eea;">Approval requested</h2>
+            <p>Someone opened your Trufo secret <strong>{html.escape(name)}</strong> and is asking to view it.</p>
+            <div style="text-align: center; margin: 30px 0;">
+                <a href="{html.escape(link)}" style="background: #667eea; color: white; text-decoration: none;
+                   padding: 15px 30px; border-radius: 8px; display: inline-block; font-weight: bold;">Review request</a>
+            </div>
+            <p><small>The request expires in 15 minutes. If you do nothing, nothing is shared.</small></p>
+        </div>
+        """
+        send_email(object_data['ownerEmail'], f'Trufo Approval Request: {name}', text, html_body)
+
+        return cors_response(201, {'requestId': request_id, 'expires': expires})
+
+    except s3_client.exceptions.NoSuchKey:
+        return cors_response(404, {'error': 'Object not found or invalid token'})
+    except Exception as e:
+        print(f"Failed to create access request: {e}")
+        return cors_response(500, {'error': 'Failed to create access request'})
+
+def _load_signed_request(request_id: str, sig: Any):
+    if not isinstance(sig, str) or not hmac.compare_digest(sig, approval_signature(request_id)):
+        return None, cors_response(403, {'error': 'Invalid approval link'})
+    approval = get_auth_record('approval', request_id)
+    if not approval or time.time() > approval['expires']:
+        return None, cors_response(410, {'error': 'This request has expired'})
+    return approval, None
+
+def get_access_request(request_id: str, query_params: Dict[str, Any]) -> Dict[str, Any]:
+    """Owner view of a pending request, authorized by the signed link from the email."""
+    try:
+        approval, error = _load_signed_request(request_id, query_params.get('sig'))
+        if error:
+            return error
+        token_data = json.loads(s3_client.get_object(Bucket=BUCKET_NAME, Key=f"tokens/{approval['token']}.json")['Body'].read())
+        object_data = json.loads(s3_client.get_object(Bucket=BUCKET_NAME, Key=token_data['s3_key'])['Body'].read())
+        return cors_response(200, {
+            'name': object_data['name'],
+            'status': approval['status'],
+            'requestedAt': approval['requestedAt'],
+            'expires': approval['expires'],
+            'sourceIp': approval.get('sourceIp'),
+        })
+    except s3_client.exceptions.NoSuchKey:
+        return cors_response(404, {'error': 'The secret no longer exists'})
+    except Exception as e:
+        print(f"Failed to load access request: {e}")
+        return cors_response(500, {'error': 'Failed to load access request'})
+
+def decide_access_request(request_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    decision = body.get('decision')
+    if decision not in ('approve', 'deny'):
+        return cors_response(400, {'error': 'Decision must be approve or deny'})
+    try:
+        approval, error = _load_signed_request(request_id, body.get('sig'))
+        if error:
+            return error
+        if approval['status'] != 'pending':
+            return cors_response(409, {'error': f"This request was already {approval['status']}"})
+
+        approval['status'] = 'approved' if decision == 'approve' else 'denied'
+        approval['expires'] = time.time() + APPROVAL_WINDOW_SECONDS
+        put_auth_record('approval', request_id, approval)
+        delete_auth_record('approval-pending', approval['token'])
+        return cors_response(200, {'status': approval['status']})
+    except Exception as e:
+        print(f"Failed to decide access request: {e}")
+        return cors_response(500, {'error': 'Failed to update access request'})
+
 def get_object(query_params: Dict[str, Any]) -> Dict[str, Any]:
     """Get object by token"""
     name = query_params.get('name')  # Optional for backwards compatibility
@@ -1098,50 +1254,32 @@ def get_object(query_params: Dict[str, Any]) -> Dict[str, Any]:
         return cors_response(400, {'error': 'Token and secret are required'})
 
     try:
-        # Get object by token first
         token_key = f"tokens/{token}.json"
-        token_obj = s3_client.get_object(Bucket=BUCKET_NAME, Key=token_key)
-        token_data = json.loads(token_obj['Body'].read())
-
-        # Get actual object
-        object_obj = s3_client.get_object(Bucket=BUCKET_NAME, Key=token_data['s3_key'])
-        object_data = json.loads(object_obj['Body'].read())
+        token_data, object_data, error = load_shared_object(token, secret)
+        if error:
+            return error
 
         # Verify name matches (if provided for backwards compatibility)
         if name and object_data['name'] != name:
             return cors_response(404, {'error': 'Object not found or invalid token'})
 
-        # Every shared link requires its per-object secret. "none" means no
-        # second factor, never that the URL token alone is sufficient.
         security_type = object_data.get('securityType', 'basic')
-        expected_secret = generate_object_secret(
-            token,
-            object_data['ownerEmail'],
-            object_data.get('createdAt', 0)
-        )
-        if not hmac.compare_digest(secret, expected_secret):
-            return cors_response(403, {'error': 'Invalid secret for this object'})
+        one_time = object_data.get('oneTimeAccess', False)
+        notify_owner = security_type == 'basic' and object_data['ownerEmail'] != 'anonymous@trufo.local'
 
-        # Check expiration
-        if object_data['ttl'] <= int(time.time() * 1000):
-            # Delete expired object
-            s3_client.delete_object(Bucket=BUCKET_NAME, Key=token_data['s3_key'])
-            s3_client.delete_object(Bucket=BUCKET_NAME, Key=token_key)
-            return cors_response(410, {'error': 'Object has expired and has been deleted'})
-
-        # Handle different security types
-        if security_type == 'none':
-            # No additional security for "none" type
-            pass
-
-        elif security_type == 'basic':
-            # Send notification email for notice-type objects
-            try:
-                if object_data['ownerEmail'] != 'anonymous@trufo.local':
-                    send_email(object_data['ownerEmail'], 'Trufo Access Alert',
-                              f'Your secret "{object_data["name"]}" was accessed at {datetime.now().strftime("%Y-%m-%d %H:%M:%S")} UTC')
-            except Exception as e:
-                print(f"Failed to send notification email: {e}")
+        if security_type == 'approval':
+            request_id = query_params.get('requestId')
+            approval = get_auth_record('approval', request_id) if request_id else None
+            if not approval or approval['token'] != token or time.time() > approval['expires']:
+                return cors_response(403, {'error': 'Owner approval required', 'requiresApproval': True})
+            if approval['status'] == 'pending':
+                return cors_response(202, {'status': 'pending', 'expires': approval['expires']})
+            if approval['status'] == 'denied':
+                delete_auth_record('approval', request_id)
+                return cors_response(403, {'error': 'The owner denied this request', 'denied': True})
+            if not claim_once(f'approval-{request_id}'):
+                return cors_response(403, {'error': 'Owner approval required', 'requiresApproval': True})
+            delete_auth_record('approval', request_id)
 
         elif security_type == 'totp':
             # Handle TOTP and recovery codes
@@ -1160,6 +1298,9 @@ def get_object(query_params: Dict[str, Any]) -> Dict[str, Any]:
                 print(f"Recovery code used. Remaining codes: {len(recovery_codes)}")
             elif not verify_totp_token(object_data['totpSecret'], totp_code):
                 return cors_response(403, {'error': 'Invalid TOTP code or backup code'})
+
+        if one_time and not claim_once(f'one-time-{token}'):
+            return cors_response(404, {'error': 'Object not found or invalid token'})
 
         # Update hit count
         object_data['hitCount'] += 1
@@ -1189,6 +1330,14 @@ def get_object(query_params: Dict[str, Any]) -> Dict[str, Any]:
             s3_client.delete_object(Bucket=BUCKET_NAME, Key=token_data['s3_key'])
             s3_client.delete_object(Bucket=BUCKET_NAME, Key=token_key)
 
+        if notify_owner:
+            note = ' It was a one-time secret and has now been deleted.' if one_time else ''
+            try:
+                send_email(object_data['ownerEmail'], 'Trufo Access Alert',
+                           f'Your secret "{object_data["name"]}" was accessed at {datetime.now().strftime("%Y-%m-%d %H:%M:%S")} UTC.{note}')
+            except Exception as e:
+                print(f"Failed to send notification email: {e}")
+
         # Track metrics for object access
         track_metrics('ObjectAccessed',
                      email=object_data.get('ownerEmail'),
@@ -1199,6 +1348,8 @@ def get_object(query_params: Dict[str, Any]) -> Dict[str, Any]:
             return cors_response(200, str(response_content), content_type='text/plain')
 
         response_body = {
+            'name': object_data['name'],
+            'type': object_data['type'],
             'content': response_content,
             'hits': object_data['hitCount'],
             'oneTimeAccess': object_data.get('oneTimeAccess', False)
@@ -1214,11 +1365,13 @@ def get_object(query_params: Dict[str, Any]) -> Dict[str, Any]:
         print(f"Failed to retrieve object: {e}")
         return cors_response(500, {'error': 'Failed to retrieve object'})
 
-def send_email(to_email: str, subject: str, body: str):
+def send_email(to_email: str, subject: str, body: str, html_body: Optional[str] = None):
     """Send email using Amazon SES with anti-spam headers"""
     try:
         is_access_alert = 'Access Alert' in subject
-        if is_access_alert:
+        if html_body:
+            pass
+        elif is_access_alert:
             html_body = f"""
         <html>
         <body style="font-family: Arial, sans-serif; background-color: #f8f9fa; padding: 20px;">
@@ -1300,6 +1453,8 @@ def send_email(to_email: str, subject: str, body: str):
         # Track email send as custom metric
         if 'Access Alert' in subject:
             email_type = 'access_alert'
+        elif 'Approval Request' in subject:
+            email_type = 'approval_request'
         elif 'Magic Link' in subject:
             email_type = 'magic_link'
         else:
@@ -1317,7 +1472,7 @@ def cleanup_expired_objects() -> Dict[str, Any]:
         deleted_count = 0
 
         # List all user objects
-        response = s3_client.list_objects_v2(Bucket=BUCKET_NAME, Prefix='users/')
+        response = list_all('users/')
 
         if 'Contents' in response:
             for obj in response['Contents']:
@@ -1370,7 +1525,7 @@ def list_user_objects(body: Dict[str, Any]) -> Dict[str, Any]:
         objects = []
 
         # List all user objects from S3
-        response = s3_client.list_objects_v2(Bucket=BUCKET_NAME, Prefix=prefix)
+        response = list_all(prefix)
 
         if 'Contents' in response:
             for obj in response['Contents']:

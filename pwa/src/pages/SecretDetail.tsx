@@ -74,7 +74,7 @@ export default function SecretDetail() {
       </div>
       <div className="card">
         <div className="form-label">Security</div>
-        <div style={{ marginBottom: '0.75rem' }}>{secret.security === 'totp' ? 'TOTP required' : secret.security === 'basic' ? 'Email access alert' : 'Link access'}</div>
+        <div style={{ marginBottom: '0.75rem' }}>{secret.security === 'totp' ? 'TOTP required' : secret.security === 'basic' ? 'Email access alert' : secret.security === 'approval' ? 'Owner approval per view' : 'Link access'}</div>
         {secret.security === 'totp' && secret.totp_secret && <>
           <div className="form-label">Authenticator setup key</div>
           <div className="copy-row"><span className="value">{secret.totp_secret}</span><button className="btn btn-secondary btn-sm" onClick={() => copy(secret.totp_secret!, 'Setup key copied')}>Copy</button></div>

@@ -122,3 +122,117 @@ def test_errors_do_not_leak_details(lf, monkeypatch):
     response, data = call(lf, 'POST', '/api/validate-email', {'email': 'a@example.com'})
     assert response['statusCode'] == 500
     assert 'internal boom' not in json.dumps(data)
+
+
+def test_access_returns_object_type_and_name(lf):
+    _, created = create(lf, 'a@example.com', name='db password', content='hunter2')
+    obj = created['object']
+    response, data = call(lf, 'GET', '/api/objects', query={'token': obj['token'], 'secret': obj['accessSecret']})
+    assert response['statusCode'] == 200
+    assert data['type'] == 'string'
+    assert data['name'] == 'db password'
+    assert data['content'] == 'hunter2'
+
+
+def access(lf, obj, **extra):
+    return call(lf, 'GET', '/api/objects', query={'token': obj['token'], 'secret': obj['accessSecret'], **extra})
+
+
+def test_one_time_access_warns_viewer_and_owner(lf):
+    _, created = create(lf, 'a@example.com', securityType='basic', oneTimeAccess=True)
+    response, data = access(lf, created['object'])
+    assert response['statusCode'] == 200
+    assert 'never be shown again' in data['warning']
+    alert = lf.ses_client.send_email.call_args.kwargs['Message']['Body']['Text']['Data']
+    assert 'one-time secret' in alert
+    assert access(lf, created['object'])[0]['statusCode'] == 404
+
+
+def test_one_time_secret_is_served_once_even_if_delete_lags(lf, monkeypatch):
+    _, created = create(lf, 'a@example.com', oneTimeAccess=True, securityType='none')
+    monkeypatch.setattr(lf.s3_client, 'delete_object', lambda **_: None)
+    assert access(lf, created['object'])[0]['statusCode'] == 200
+    assert access(lf, created['object'])[0]['statusCode'] == 404
+
+
+def request_approval(lf, obj):
+    response, data = call(lf, 'POST', '/api/access-requests', {'token': obj['token'], 'secret': obj['accessSecret']})
+    assert response['statusCode'] == 201
+    text = lf.ses_client.send_email.call_args.kwargs['Message']['Body']['Text']['Data']
+    sig = text.split('?sig=')[1].split()[0]
+    return data['requestId'], sig
+
+
+def test_approval_flow_releases_content_once(lf):
+    _, created = create(lf, 'owner@example.com', securityType='approval', content='s3cret')
+    obj = created['object']
+
+    response, data = access(lf, obj)
+    assert response['statusCode'] == 403 and data['requiresApproval']
+
+    request_id, sig = request_approval(lf, obj)
+    assert lf.ses_client.send_email.call_args.kwargs['Destination']['ToAddresses'] == ['owner@example.com']
+    assert access(lf, obj, requestId=request_id)[1]['status'] == 'pending'
+
+    response, info = call(lf, 'GET', f'/api/access-requests/{request_id}', query={'sig': sig})
+    assert response['statusCode'] == 200 and info['name'] == 'n' and info['status'] == 'pending'
+
+    assert call(lf, 'POST', f'/api/access-requests/{request_id}/decision', {'sig': 'forged', 'decision': 'approve'})[0]['statusCode'] == 403
+    assert call(lf, 'POST', f'/api/access-requests/{request_id}/decision', {'sig': sig, 'decision': 'approve'})[0]['statusCode'] == 200
+
+    response, data = access(lf, obj, requestId=request_id)
+    assert response['statusCode'] == 200 and data['content'] == 's3cret'
+    response, data = access(lf, obj, requestId=request_id)
+    assert response['statusCode'] == 403 and data['requiresApproval']
+
+
+def test_approval_denied_and_single_pending_request(lf):
+    _, created = create(lf, 'owner@example.com', securityType='approval')
+    obj = created['object']
+    request_id, sig = request_approval(lf, obj)
+
+    response, _ = call(lf, 'POST', '/api/access-requests', {'token': obj['token'], 'secret': obj['accessSecret']})
+    assert response['statusCode'] == 429
+
+    assert call(lf, 'POST', f'/api/access-requests/{request_id}/decision', {'sig': sig, 'decision': 'deny'})[0]['statusCode'] == 200
+    response, data = access(lf, obj, requestId=request_id)
+    assert response['statusCode'] == 403 and data['denied']
+    assert call(lf, 'POST', '/api/access-requests', {'token': obj['token'], 'secret': obj['accessSecret']})[0]['statusCode'] == 201
+
+
+def test_approval_request_needs_valid_link_secret(lf):
+    _, created = create(lf, 'owner@example.com', securityType='approval')
+    response, _ = call(lf, 'POST', '/api/access-requests', {'token': created['object']['token'], 'secret': 'wrong'})
+    assert response['statusCode'] == 403
+    lf.ses_client.send_email.assert_not_called()
+
+
+def test_totp_access(lf):
+    _, created = create(lf, 'a@example.com', securityType='totp')
+    obj, totp = created['object'], created['security']['totpSecret']
+    response, data = access(lf, obj)
+    assert response['statusCode'] == 403 and data['requiresTOTP']
+    assert access(lf, obj, totpCode='000000')[0]['statusCode'] == 403
+    code = lf.generate_totp_for_time(totp, int(time.time() // 30))
+    assert access(lf, obj, totpCode=code)[0]['statusCode'] == 200
+    recovery = created['security']['recoveryCodes'][0]
+    assert access(lf, obj, totpCode=recovery)[0]['statusCode'] == 200
+
+
+def test_sign_in_code_resend_is_throttled(lf, monkeypatch):
+    monkeypatch.setattr(lf, 'analyze_bot_behavior', lambda _: False)
+    assert call(lf, 'POST', '/api/validate-email', {'email': 'a@example.com'})[0]['statusCode'] == 200
+    assert call(lf, 'POST', '/api/validate-email', {'email': 'a@example.com'})[0]['statusCode'] == 429
+    assert call(lf, 'POST', '/api/send-magic-link', {'email': 'b@example.com'})[0]['statusCode'] == 200
+    assert call(lf, 'POST', '/api/send-magic-link', {'email': 'b@example.com'})[0]['statusCode'] == 429
+
+
+def test_listing_is_paginated(lf):
+    for i in range(1005):
+        lf.s3_client.put_object(Bucket=lf.BUCKET_NAME, Key=f'users/x/string/{i}.json', Body=b'{}')
+    assert len(lf.list_all('users/x/')['Contents']) == 1005
+
+
+def test_cors_is_limited_to_app_origin(lf):
+    response, _ = call(lf, 'OPTIONS', '/api/objects')
+    assert response['headers']['Access-Control-Allow-Origin'] == 'https://trufo.maimons.dev'

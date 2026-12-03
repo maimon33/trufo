@@ -6,7 +6,7 @@ import { api } from '../lib/api'
 import type { CreateResult } from '../types'
 
 type ObjectType = 'string' | 'boolean' | 'toggle'
-type SecurityType = 'none' | 'basic' | 'totp'
+type SecurityType = 'none' | 'basic' | 'totp' | 'approval'
 
 const TTL_OPTIONS = [
   { label: '1h',  hours: 1 },
@@ -244,7 +244,7 @@ export default function Create() {
             <div>
               <div className="toggle-row-label">Security</div>
               <div className="toggle-row-sub">
-                {security === 'none' ? 'None' : security === 'basic' ? 'Email notification on access' : 'TOTP 2FA required'}
+                {security === 'none' ? 'None' : security === 'basic' ? 'Email notification on access' : security === 'approval' ? 'You approve each view by email' : 'TOTP 2FA required'}
               </div>
             </div>
             <select
@@ -256,6 +256,7 @@ export default function Create() {
               <option value="none">None</option>
               <option value="basic">Email alert</option>
               <option value="totp">TOTP 2FA</option>
+              <option value="approval">Owner approval</option>
             </select>
           </div>
         </div>

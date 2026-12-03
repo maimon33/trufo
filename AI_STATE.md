@@ -12,6 +12,7 @@
 - `pwa/src/lib/api.ts` — client contract for every API route
 - `tests/` — pytest + moto; CI `test` job gates `deploy`
 - `.github/workflows/deploy.yml` — push to `main` touching src/sam/pwa deploys to production
+- `iam/github-deploy-policy.json` — source of truth for the hand-managed deploy role's inline policy (apply with `aws iam put-role-policy`)
 
 ## Conventions / decisions
 - Owner auth = 24h HMAC-signed `session` (no server state); endpoints take `{email, session}`.
@@ -27,11 +28,9 @@
 
 ## Known issues
 - `sam validate --lint` flags pre-existing SES resources (`AWS::SES::Identity` type, ConfigurationSet properties); deploy would fail if `SES_EMAIL_DOMAIN` is set.
-- OTP attempt counter is read-modify-write on S3 (not atomic); no resend rate limit (`last_sent` is stored but unused).
-- `list_objects_v2` calls are not paginated (cleanup/listing see only the first 1000 keys).
-- TOTP code and recovery-code checks are not constant-time.
+- OTP attempt counter is read-modify-write on S3 (not atomic). Resend is limited to one email per minute per address (OTP and magic link separately).
 - `get_base_url()` is hard-coded to `https://trufo.maimons.dev`.
-- CORS is `*` on all routes.
+- API CORS allows only `get_base_url()`; the Chrome extension relies on its `host_permissions` instead. PWA static files still send `*`.
 - Old auto-created `/aws/lambda/...` log groups (no retention) are not managed by the stack.
 
 ## Session Log
@@ -49,3 +48,10 @@
 - Every deploy from June to 2026-12-03 rolled back (generated secrets missing `SecretStringTemplate`; deploy role lacked KMS/Secrets Manager/WAF), while CI showed success because `sam deploy | grep` ran without `pipefail`. Both fixed; prod now runs this repo's code on python3.13 (stack `UPDATE_COMPLETE` 09:41 UTC).
 - GitHub deploy role `trufo-github-actions-role-prod` (inline policy `trufo-github-actions-policy`) is no longer managed by any IaC (it came from the removed `terraform/`). Added `secretsmanager:*`, `kms:*`, `wafv2:*` by hand. It also has `iam:*`; consider scoping it down.
 - Share links created before this deploy no longer work (ENCRYPTION_KEY rotated). Extension released as v1.0.3 with session auth.
+### 2026-12-03 — Viewer fixes, owner approval, hardening, scoped deploy role (branch `fix-access-type`)
+- Access API now returns `name`/`type` (string secrets were shown as TRUE). PWA shows the one-time warning; access-alert email says when a one-time secret was deleted.
+- PWA `request()` throws `ApiError` with the response body; the TOTP prompt never appeared before because the 403 was thrown away.
+- New `approval` security type (see CLAUDE.md auth model). PWA: Access page waiting state, `/approve/:requestId` page, Create option.
+- One-time race closed with `claim_once`; resend throttle; constant-time TOTP/recovery checks; paginated listing (`list_all`); CORS limited to the app origin; Copy works for FALSE.
+- Deploy role policy replaced with `iam/github-deploy-policy.json`: resources limited to the `trufo-api` stack (no route53, IAM only on `role/trufo-api-*`, S3 bucket-config only on the storage bucket). Derived from CloudTrail of the 2026-12-03 deploy and checked with `simulate-custom-policy`. It pins the API id `lcohyrzdy0`, usage plan `06ka9c` and KMS key `bbef4fb4…`: if those are replaced, update the policy.
+- Remaining risk: `iam:PutRolePolicy`/`CreateRole` on `role/trufo-api-*` still allows creating a powerful role with that prefix; a permissions boundary would close it.
