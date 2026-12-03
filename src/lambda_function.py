@@ -5,13 +5,13 @@ import uuid
 import time
 import base64
 import hmac
+import html
 import secrets
 import mimetypes
 from datetime import datetime, timedelta
-from urllib.parse import parse_qs, unquote
+from urllib.parse import parse_qs, unquote, urlencode, urlparse
 import os
 from typing import Dict, Any, Optional, Tuple, List
-from templates import serve_create_page, serve_access_page, serve_manage_page
 
 # PWA static files directory (populated at build time by CI)
 _PWA_DIR = os.path.join(os.path.dirname(__file__), 'pwa_static')
@@ -75,8 +75,9 @@ cloudwatch_client = boto3.client('cloudwatch')
 # Configuration
 BUCKET_NAME = os.environ.get('S3_BUCKET_NAME', 'trufo-storage')
 FROM_EMAIL = os.environ.get('FROM_EMAIL', 'noreply@trufo.com')
-ENCRYPTION_KEY = os.environ.get('ENCRYPTION_KEY', 'default-key-change-in-production-32b')
+ENCRYPTION_KEY = os.environ.get('ENCRYPTION_KEY', '')
 SESSION_SIGNING_KEY = os.environ.get('SESSION_SIGNING_KEY', '')
+MAX_OTP_ATTEMPTS = 5
 
 # AWS SES client
 ses_client = boto3.client('ses')
@@ -236,11 +237,8 @@ def track_metrics(event_type: str, **kwargs):
 
 def lambda_handler(event, context):
     """Main Lambda handler for Trufo API and web interface"""
-    print(f"Event: {json.dumps(event, indent=2)}")
-
-    # Log headers for debugging Cloudflare routing
-    headers = event.get('headers', {})
-    print(f"Request Headers: {json.dumps(headers, indent=2)}")
+    if event.get('trufoTask') == 'cleanup':
+        return cleanup_expired_objects()
 
     # Get request method and path
     method = event.get('httpMethod', event.get('requestContext', {}).get('http', {}).get('method', 'GET'))
@@ -259,10 +257,8 @@ def lambda_handler(event, context):
             if isinstance(raw_body, str) and not raw_body.startswith('{'):
                 # Looks like it might be base64, try to decode
                 try:
-                    import base64
                     decoded_body = base64.b64decode(raw_body).decode('utf-8')
                     body = json.loads(decoded_body)
-                    print(f"DEBUG - Decoded base64 body: {body}")
                 except Exception:
                     # Not base64, treat as regular JSON
                     body = json.loads(raw_body) if isinstance(raw_body, str) else raw_body
@@ -285,14 +281,13 @@ def lambda_handler(event, context):
         elif path.startswith('/app/'):
             return _serve_pwa(path[5:])  # strip '/app/' prefix
 
-        # Web interface routes
-        if path == '/' or path == '/create':
-            return cors_response(200, serve_create_page(), 'text/html')
+        if path in ('/', '/manage'):
+            return redirect_response('/app/')
+        elif path == '/create':
+            return redirect_response('/app/create')
         elif path.startswith('/access/'):
-            token = path.split('/access/')[1]
-            return cors_response(200, serve_access_page(token, query_params), 'text/html')
-        elif path == '/manage':
-            return cors_response(200, serve_manage_page(), 'text/html')
+            query = f"?{urlencode(query_params)}" if query_params else ''
+            return redirect_response(f"/app{path}{query}")
 
         # API routes
         elif path == '/api/objects' and method == 'POST':
@@ -314,20 +309,10 @@ def lambda_handler(event, context):
             return regenerate_recovery_codes(body)
         elif path == '/api/get-object-content' and method == 'POST':
             return get_object_content(body)
-        elif path == '/api/user-objects' and method == 'GET':
-            return get_user_objects(query_params)
-        elif path == '/api/objects' and method == 'DELETE':
-            return delete_object(query_params)
-        elif path == '/api/toggle' and method == 'POST':
-            return toggle_object(body)
         elif path == '/api/validate-email' and method == 'POST':
             return send_email_validation(body)
         elif path == '/api/verify-code' and method == 'POST':
             return verify_email_code(body)
-        elif path == '/api/cleanup' and method == 'POST':
-            return cleanup_expired_objects(body)
-        elif path == '/api/check-auth' and method == 'GET':
-            return check_user_auth(event.get('headers', {}), query_params)
         elif path == '/api/list-secrets' and method == 'POST':
             return list_user_secrets(body)
         elif path == '/api/send-magic-link' and method == 'POST':
@@ -342,7 +327,7 @@ def lambda_handler(event, context):
 
     except Exception as e:
         print(f"Error: {str(e)}")
-        return cors_response(500, {'error': 'Internal server error', 'details': str(e)})
+        return cors_response(500, {'error': 'Internal server error'})
 
 def cors_response(status_code: int, data: Dict[str, Any], content_type: str = 'application/json') -> Dict[str, Any]:
     """Helper to create CORS-enabled response"""
@@ -363,6 +348,9 @@ def cors_response(status_code: int, data: Dict[str, Any], content_type: str = 'a
         'headers': headers,
         'body': body
     }
+
+def redirect_response(location: str) -> Dict[str, Any]:
+    return {'statusCode': 302, 'headers': {'Location': location}, 'body': ''}
 
 def normalize_email(email: str) -> str:
     """Normalize email address to prevent abuse"""
@@ -408,12 +396,6 @@ def normalize_email(email: str) -> str:
 
     return f"{local}@{domain}"
 
-def generate_user_secret(email: str) -> str:
-    """Generate consistent user secret from email"""
-    # Use normalized email for consistent secret generation
-    normalized = normalize_email(email)
-    return hashlib.sha256(normalized.encode()).hexdigest()
-
 def generate_owner_session(email: str) -> str:
     """Create a 24-hour HMAC-signed owner session; no server state is retained."""
     if not SESSION_SIGNING_KEY:
@@ -428,6 +410,8 @@ def generate_object_secret(token: str, owner_email: str, created_at: int) -> str
     Inputs: token (random, per-object) + owner email + creation timestamp.
     The server key ensures it cannot be forged without server-side knowledge.
     """
+    if not ENCRYPTION_KEY:
+        raise RuntimeError('ENCRYPTION_KEY is not configured')
     message = f"{token}:{normalize_email(owner_email)}:{created_at}".encode()
     return hmac.new(ENCRYPTION_KEY.encode(), message, hashlib.sha256).hexdigest()
 
@@ -511,10 +495,6 @@ def generate_totp_for_time(secret: str, time_window: int) -> str:
             (hash_value[offset + 3] & 0xff)) % 1000000
 
     return str(code).zfill(6)
-
-# Email validation system
-email_codes = {}  # In production, use DynamoDB or Redis
-magic_links = {}  # Store magic link tokens
 
 def analyze_bot_behavior(behavioral_data: Dict[str, Any]) -> bool:
     """Analyze behavioral data to detect bot-like patterns"""
@@ -626,21 +606,16 @@ def check_user_has_active_secrets(email: str) -> bool:
 
 def send_email_validation(body: Dict[str, Any]) -> Dict[str, Any]:
     """Send email validation code with behavioral analysis"""
-    print(f"DEBUG - Email validation body: {json.dumps(body)}")
     email = body.get('email')
     behavioral_data = body.get('behavioral_data', {})
 
-    print(f"DEBUG - Extracted email: {email}")
     if not email:
-        print(f"DEBUG - Email validation failed, body was: {body}")
         return cors_response(400, {'error': 'Email is required'})
 
     # Normalize and validate email
     try:
         normalized_email = normalize_email(email)
-        print(f"DEBUG - Normalized email: {normalized_email}")
     except ValueError as e:
-        print(f"DEBUG - Email validation failed: {str(e)}")
         return cors_response(400, {'error': str(e)})
 
     # Check if user has active secrets - skip behavioral analysis for existing users
@@ -676,7 +651,8 @@ def send_email_validation(body: Dict[str, Any]) -> Dict[str, Any]:
 
         return cors_response(200, {'message': 'Verification code sent'})
     except Exception as e:
-        return cors_response(500, {'error': 'Failed to send email', 'details': str(e)})
+        print(f"Failed to send email: {e}")
+        return cors_response(500, {'error': 'Failed to send email'})
 
 def verify_email_code(body: Dict[str, Any]) -> Dict[str, Any]:
     """Verify email validation code"""
@@ -701,7 +677,13 @@ def verify_email_code(body: Dict[str, Any]) -> Dict[str, Any]:
         delete_auth_record('otp', email_hash)
         return cors_response(400, {'error': 'Code expired'})
 
-    if stored_data['code'] != code:
+    if not hmac.compare_digest(str(stored_data['code']), str(code)):
+        attempts = stored_data.get('attempts', 0) + 1
+        if attempts >= MAX_OTP_ATTEMPTS:
+            delete_auth_record('otp', email_hash)
+            return cors_response(429, {'error': 'Too many attempts. Request a new code.'})
+        stored_data['attempts'] = attempts
+        put_auth_record('otp', email_hash, stored_data)
         return cors_response(400, {'error': 'Invalid code'})
 
     # Code verified, remove from storage
@@ -713,10 +695,20 @@ def verify_email_code(body: Dict[str, Any]) -> Dict[str, Any]:
         'session': generate_owner_session(normalized_email)
     })
 
+def safe_return_url(url: Any) -> str:
+    base = get_base_url()
+    if isinstance(url, str):
+        if url.startswith('/') and not url.startswith('//') and '\\' not in url:
+            return f"{base}{url}"
+        parsed = urlparse(url)
+        if parsed.scheme == 'https' and parsed.netloc == urlparse(base).netloc:
+            return url
+    return f"{base}/app/"
+
 def send_magic_link(body: Dict[str, Any]) -> Dict[str, Any]:
     """Send magic link for instant authentication"""
     email = body.get('email')
-    return_url = body.get('returnUrl', 'https://trufo.maimons.dev')
+    return_url = safe_return_url(body.get('returnUrl'))
 
     if not email:
         return cors_response(400, {'error': 'Email is required'})
@@ -759,7 +751,7 @@ If you didn't request this, you can safely ignore this email.
             <h2 style="color: #667eea;">Your Trufo sign-in link</h2>
             <p>Tap the button below to instantly access your Trufo account. You'll be brought straight back into the app.</p>
             <div style="text-align: center; margin: 30px 0;">
-                <a href="{magic_url}" target="_self"
+                <a href="{html.escape(magic_url)}" target="_self"
                    style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
                           color: white; text-decoration: none; padding: 15px 30px;
                           border-radius: 8px; display: inline-block; font-weight: bold;">
@@ -816,36 +808,6 @@ def verify_magic_link(body: Dict[str, Any]) -> Dict[str, Any]:
         'email': email,
         'session': generate_owner_session(email)
     })
-
-def check_user_auth(headers: Dict[str, Any], query_params: Dict[str, Any]) -> Dict[str, Any]:
-    """Check if user is already authenticated via cookie"""
-    email = query_params.get('email')
-    if not email:
-        return cors_response(400, {'error': 'Email parameter required'})
-
-    # Check cookie
-    cookie_header = headers.get('Cookie', headers.get('cookie', ''))
-    if cookie_header:
-        # Parse cookies
-        cookies = {}
-        for cookie in cookie_header.split(';'):
-            if '=' in cookie:
-                name, value = cookie.strip().split('=', 1)
-                cookies[name] = value
-
-        trufo_verified = cookies.get('trufo_verified')
-        if trufo_verified:
-            # Verify cookie matches user
-            expected_cookie = generate_user_secret(email)[:16]
-            if trufo_verified == expected_cookie:
-                # Check if user still has active secrets
-                if check_user_has_active_secrets(email):
-                    return cors_response(200, {
-                        'authenticated': True,
-                        'userSecret': generate_user_secret(email)
-                    })
-
-    return cors_response(200, {'authenticated': False})
 
 def list_user_secrets(body: Dict[str, Any]) -> Dict[str, Any]:
     """List all secrets for authenticated user"""
@@ -969,15 +931,13 @@ def count_user_objects(email: str) -> int:
 # S3 Storage Operations
 def create_object(body: Dict[str, Any]) -> Dict[str, Any]:
     """Create new object in S3"""
-    print(f"DEBUG - create_object body: {json.dumps(body, indent=2)}")
-
     is_valid, error_msg, normalized_email = verify_user_auth(body)
     if not is_valid:
         return cors_response(401, {'error': error_msg})
 
     # All security types require email authentication to CREATE
     # "None" just means no verification needed to ACCESS later
-    required_fields = ['name', 'type', 'content', 'ttlHours', 'ownerEmail']
+    required_fields = ['name', 'type', 'content', 'ttlHours']
 
     for field in required_fields:
         if field not in body:
@@ -991,7 +951,7 @@ def create_object(body: Dict[str, Any]) -> Dict[str, Any]:
 
     # Check user object count limit (30 per email)
     try:
-        user_objects_count = count_user_objects(body['ownerEmail'])
+        user_objects_count = count_user_objects(normalized_email)
         if user_objects_count >= 30:
             return cors_response(400, {'error': 'Maximum 30 objects per email address. Please delete some existing objects first.'})
     except Exception as e:
@@ -1094,7 +1054,7 @@ def create_object(body: Dict[str, Any]) -> Dict[str, Any]:
         # Track metrics for object creation
         content_size = len(str(body.get('content', '')).encode('utf-8'))
         track_metrics('ObjectCreated',
-                     email=body['ownerEmail'],
+                     email=normalized_email,
                      object_type=body['type'],
                      security_type=security_type,
                      content_size=content_size)
@@ -1102,7 +1062,8 @@ def create_object(body: Dict[str, Any]) -> Dict[str, Any]:
         return cors_response(201, response_data)
 
     except Exception as e:
-        return cors_response(500, {'error': 'Failed to create object', 'details': str(e)})
+        print(f"Failed to create object: {e}")
+        return cors_response(500, {'error': 'Failed to create object'})
 
 def get_object_info(token: str) -> Dict[str, Any]:
     """Return object metadata (oneTimeAccess, type) without consuming the secret"""
@@ -1122,7 +1083,8 @@ def get_object_info(token: str) -> Dict[str, Any]:
     except s3_client.exceptions.NoSuchKey:
         return cors_response(404, {'error': 'Object not found or invalid token'})
     except Exception as e:
-        return cors_response(500, {'error': 'Failed to retrieve object info', 'details': str(e)})
+        print(f"Failed to retrieve object info: {e}")
+        return cors_response(500, {'error': 'Failed to retrieve object info'})
 
 
 def get_object(query_params: Dict[str, Any]) -> Dict[str, Any]:
@@ -1249,132 +1211,8 @@ def get_object(query_params: Dict[str, Any]) -> Dict[str, Any]:
     except s3_client.exceptions.NoSuchKey:
         return cors_response(404, {'error': 'Object not found or invalid token'})
     except Exception as e:
-        return cors_response(500, {'error': 'Failed to retrieve object', 'details': str(e)})
-
-def get_user_objects(query_params: Dict[str, Any]) -> Dict[str, Any]:
-    """Get all objects for a user"""
-    email = query_params.get('email')
-    if not email:
-        return cors_response(400, {'error': 'Email is required'})
-
-    try:
-        normalized_email = normalize_email(email)
-        user_hash = hashlib.md5(normalized_email.encode()).hexdigest()
-        prefix = f"users/{user_hash}/"
-
-        # List all objects for user
-        response = s3_client.list_objects_v2(Bucket=BUCKET_NAME, Prefix=prefix)
-        objects = []
-
-        if 'Contents' in response:
-            for obj in response['Contents']:
-                try:
-                    obj_response = s3_client.get_object(Bucket=BUCKET_NAME, Key=obj['Key'])
-                    obj_data = json.loads(obj_response['Body'].read())
-                    objects.append(obj_data)
-                except:
-                    continue
-
-        return cors_response(200, {'objects': objects})
-
-    except Exception as e:
-        return cors_response(500, {'error': 'Failed to get user objects', 'details': str(e)})
-
-def delete_object(query_params: Dict[str, Any]) -> Dict[str, Any]:
-    """Delete object by ID"""
-    object_id = query_params.get('id')
-    if not object_id:
-        return cors_response(400, {'error': 'Object ID is required'})
-
-    try:
-        # Find object by ID (scan approach - not ideal but works for now)
-        response = s3_client.list_objects_v2(Bucket=BUCKET_NAME, Prefix='users/')
-
-        if 'Contents' in response:
-            for obj in response['Contents']:
-                try:
-                    obj_response = s3_client.get_object(Bucket=BUCKET_NAME, Key=obj['Key'])
-                    obj_data = json.loads(obj_response['Body'].read())
-
-                    if obj_data.get('id') == object_id:
-                        # Delete object and token
-                        s3_client.delete_object(Bucket=BUCKET_NAME, Key=obj['Key'])
-                        token_key = f"tokens/{obj_data['token']}.json"
-                        try:
-                            s3_client.delete_object(Bucket=BUCKET_NAME, Key=token_key)
-                        except:
-                            pass
-
-                        return cors_response(200, {'success': True})
-                except:
-                    continue
-
-        return cors_response(404, {'error': 'Object not found'})
-
-    except Exception as e:
-        return cors_response(500, {'error': 'Failed to delete object', 'details': str(e)})
-
-def toggle_object(body: Dict[str, Any]) -> Dict[str, Any]:
-    """Toggle boolean object"""
-    name = body.get('name')
-    token = body.get('token')
-
-    if not name or not token:
-        return cors_response(400, {'error': 'Name and token are required'})
-
-    try:
-        # Get object by token
-        token_key = f"tokens/{token}.json"
-        token_obj = s3_client.get_object(Bucket=BUCKET_NAME, Key=token_key)
-        token_data = json.loads(token_obj['Body'].read())
-
-        object_obj = s3_client.get_object(Bucket=BUCKET_NAME, Key=token_data['s3_key'])
-        object_data = json.loads(object_obj['Body'].read())
-
-        # Verify name and type
-        if object_data['name'] != name:
-            return cors_response(404, {'error': 'Object not found or invalid token'})
-
-        if object_data['type'] != 'boolean':
-            return cors_response(400, {'error': 'Toggle only supported for boolean objects'})
-
-        # Check expiration
-        if object_data['ttl'] <= int(time.time() * 1000):
-            s3_client.delete_object(Bucket=BUCKET_NAME, Key=token_data['s3_key'])
-            s3_client.delete_object(Bucket=BUCKET_NAME, Key=token_key)
-            return cors_response(410, {'error': 'Object has expired and has been deleted'})
-
-        # Toggle content
-        current_content = decrypt_content(object_data['content'])
-        toggled_content = not current_content
-
-        # Update object
-        object_data['content'] = encrypt_content(toggled_content)
-        object_data['hitCount'] += 1
-        object_data['lastHit'] = int(time.time() * 1000)
-
-        s3_client.put_object(
-            Bucket=BUCKET_NAME,
-            Key=token_data['s3_key'],
-            Body=json.dumps(object_data),
-            ContentType='application/json'
-        )
-
-        # Track metrics for toggle access
-        track_metrics('ObjectToggled',
-                     email=object_data.get('ownerEmail'),
-                     object_type=object_data.get('type'),
-                     security_type=object_data.get('securityType', 'none'))
-
-        return cors_response(200, {
-            'content': toggled_content,
-            'hits': object_data['hitCount']
-        })
-
-    except s3_client.exceptions.NoSuchKey:
-        return cors_response(404, {'error': 'Object not found or invalid token'})
-    except Exception as e:
-        return cors_response(500, {'error': 'Failed to toggle object', 'details': str(e)})
+        print(f"Failed to retrieve object: {e}")
+        return cors_response(500, {'error': 'Failed to retrieve object'})
 
 def send_email(to_email: str, subject: str, body: str):
     """Send email using Amazon SES with anti-spam headers"""
@@ -1472,15 +1310,8 @@ def send_email(to_email: str, subject: str, body: str):
         print(f"Failed to send email: {str(e)}")
         raise e
 
-def cleanup_expired_objects(body: Dict[str, Any]) -> Dict[str, Any]:
-    """Clean up expired objects from S3"""
-    # Simple authentication check for cleanup endpoint
-    cleanup_key = body.get('cleanup_key')
-    expected_key = f"{ENCRYPTION_KEY}cleanup"
-
-    if cleanup_key != expected_key:
-        return cors_response(403, {'error': 'Invalid cleanup key'})
-
+def cleanup_expired_objects() -> Dict[str, Any]:
+    """Clean up expired objects from S3; invoked only by the EventBridge schedule"""
     try:
         current_time = int(time.time() * 1000)
         deleted_count = 0
@@ -1519,7 +1350,8 @@ def cleanup_expired_objects(body: Dict[str, Any]) -> Dict[str, Any]:
         })
 
     except Exception as e:
-        return cors_response(500, {'error': 'Cleanup failed', 'details': str(e)})
+        print(f"Cleanup failed: {e}")
+        return cors_response(500, {'error': 'Cleanup failed'})
 
 def list_user_objects(body: Dict[str, Any]) -> Dict[str, Any]:
     """List all objects for authenticated user - STRICT AUTH REQUIRED"""
@@ -1589,7 +1421,7 @@ def list_user_objects(body: Dict[str, Any]) -> Dict[str, Any]:
 
     except Exception as e:
         print(f"Error listing user objects: {e}")
-        return cors_response(500, {'error': 'Failed to list objects', 'details': str(e)})
+        return cors_response(500, {'error': 'Failed to list objects'})
 
 def delete_user_object(body: Dict[str, Any]) -> Dict[str, Any]:
     """Delete specific object for authenticated user - STRICT AUTH REQUIRED"""
@@ -1650,7 +1482,7 @@ def delete_user_object(body: Dict[str, Any]) -> Dict[str, Any]:
 
     except Exception as e:
         print(f"Error deleting object: {e}")
-        return cors_response(500, {'error': 'Failed to delete object', 'details': str(e)})
+        return cors_response(500, {'error': 'Failed to delete object'})
 
 def get_object_content(body: Dict[str, Any]) -> Dict[str, Any]:
     """Return full decrypted content of an owned object for editing — STRICT AUTH REQUIRED"""
@@ -1679,7 +1511,8 @@ def get_object_content(body: Dict[str, Any]) -> Dict[str, Any]:
     except s3_client.exceptions.NoSuchKey:
         return cors_response(404, {'error': 'Object not found'})
     except Exception as e:
-        return cors_response(500, {'error': 'Failed to get content', 'details': str(e)})
+        print(f"Failed to get content: {e}")
+        return cors_response(500, {'error': 'Failed to get content'})
 
 def update_object(body: Dict[str, Any]) -> Dict[str, Any]:
     """Update content of an owned object — STRICT AUTH REQUIRED"""
@@ -1724,7 +1557,8 @@ def update_object(body: Dict[str, Any]) -> Dict[str, Any]:
     except s3_client.exceptions.NoSuchKey:
         return cors_response(404, {'error': 'Object not found'})
     except Exception as e:
-        return cors_response(500, {'error': 'Failed to update object', 'details': str(e)})
+        print(f"Failed to update object: {e}")
+        return cors_response(500, {'error': 'Failed to update object'})
 
 def regenerate_recovery_codes(body: Dict[str, Any]) -> Dict[str, Any]:
     """Replace the recovery-code set for an owned TOTP secret."""
@@ -1757,4 +1591,5 @@ def regenerate_recovery_codes(body: Dict[str, Any]) -> Dict[str, Any]:
     except s3_client.exceptions.NoSuchKey:
         return cors_response(404, {'error': 'Object not found'})
     except Exception as e:
-        return cors_response(500, {'error': 'Failed to regenerate recovery codes', 'details': str(e)})
+        print(f"Failed to regenerate recovery codes: {e}")
+        return cors_response(500, {'error': 'Failed to regenerate recovery codes'})

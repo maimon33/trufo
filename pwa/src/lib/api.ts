@@ -48,6 +48,7 @@ export const api = {
     type: string
     content: string | boolean
     ttlHours: number
+    email: string
     ownerEmail: string
     ownerName: string
     session: string

@@ -13,7 +13,7 @@ Globals:
       AllowOrigin: "'*'"
     Domain:
       DomainName: !If [HasDomain, !Ref DomainName, !Ref 'AWS::NoValue']
-      CertificateArn: !If [HasDomain, 'arn:aws:acm:us-east-1:236565801201:certificate/96bd9196-b4a0-4f16-b808-4a12f2959365', !Ref 'AWS::NoValue']
+      CertificateArn: !If [HasDomain, !Ref CertificateArn, !Ref 'AWS::NoValue']
       EndpointConfiguration: REGIONAL
       SecurityPolicy: TLS_1_2
 
@@ -35,7 +35,7 @@ Parameters:
 
   AdminEmail:
     Type: String
-    Default: 'maimon33@gmail.com'
+    Default: ''
     Description: Admin email for alerts and reports (required for monitoring)
 
   DailyUsageThreshold:
@@ -58,6 +58,11 @@ Parameters:
     Type: String
     Default: ''
     Description: Custom domain name (optional, e.g., trufo.example.com)
+
+  CertificateArn:
+    Type: String
+    Default: ''
+    Description: ACM certificate ARN for DomainName (required when DomainName is set)
 
   HostedZoneId:
     Type: String
@@ -93,11 +98,22 @@ Resources:
         RestrictPublicBuckets: true
       VersioningConfiguration:
         Status: Enabled
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireNoncurrentVersions
+            Status: Enabled
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 1
+          - Id: ExpireAuthRecords
+            Status: Enabled
+            Prefix: auth/
+            ExpirationInDays: 1
       BucketEncryption:
         ServerSideEncryptionConfiguration:
           - ServerSideEncryptionByDefault:
               SSEAlgorithm: aws:kms
               KMSMasterKeyID: !GetAtt TrufoDataKey.Arn
+            BucketKeyEnabled: true
 
   TrufoDataKey:
     Type: AWS::KMS::Key
@@ -118,6 +134,15 @@ Resources:
       Description: HMAC key for stateless Trufo owner sessions
       GenerateSecretString:
         GenerateStringKey: sessionSigningKey
+        PasswordLength: 64
+        ExcludePunctuation: true
+
+  TrufoEncryptionSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Description: HMAC key for Trufo per-object access secrets
+      GenerateSecretString:
+        GenerateStringKey: encryptionKey
         PasswordLength: 64
         ExcludePunctuation: true
 
@@ -165,7 +190,6 @@ Resources:
                   - ses:SendRawEmail
                   - ses:GetSendQuota
                   - ses:GetSendStatistics
-                  - ses:VerifyDomainIdentity
                   - ses:GetIdentityVerificationAttributes
                 Resource: '*'
         - PolicyName: CloudWatchMetrics
@@ -183,15 +207,17 @@ Resources:
     Properties:
       CodeUri: ../src
       Handler: lambda_function.lambda_handler
-      Runtime: python3.9
+      Runtime: python3.13
       Timeout: 30
       MemorySize: 512
       Role: !GetAtt TrufoLambdaRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref TrufoLambdaLogGroup
       Environment:
         Variables:
           S3_BUCKET_NAME: !Ref TrufoStorageBucket
           FROM_EMAIL: !Ref FromEmail
-          ENCRYPTION_KEY: !Sub '${AWS::StackName}-${AWS::AccountId}-key'
+          ENCRYPTION_KEY: !Sub '{{resolve:secretsmanager:${TrufoEncryptionSecret}:SecretString:encryptionKey}}'
           SESSION_SIGNING_KEY: !Sub '{{resolve:secretsmanager:${TrufoSessionSecret}:SecretString:sessionSigningKey}}'
           SES_CONFIGURATION_SET: !If [HasSESDomain, !Sub '${AWS::StackName}-trufo-config-set', '']
       Events:
@@ -209,12 +235,13 @@ Resources:
           Type: Schedule
           Properties:
             Schedule: rate(1 hour)
-            Input: !Sub |
-              {
-                "httpMethod": "POST",
-                "path": "/api/cleanup",
-                "body": "{\"cleanup_key\": \"${AWS::StackName}-${AWS::AccountId}-keycleanup\"}"
-              }
+            Input: '{"trufoTask": "cleanup"}'
+
+  TrufoLambdaLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/trufo/${AWS::StackName}/api'
+      RetentionInDays: 30
 
   TrufoWebAcl:
     Type: AWS::WAFv2::WebACL
@@ -360,9 +387,11 @@ Resources:
       FunctionName: !Sub '${AWS::StackName}-daily-report'
       CodeUri: ../src
       Handler: reports.daily_report_handler
-      Runtime: python3.9
+      Runtime: python3.13
       Timeout: 60
       MemorySize: 256
+      LoggingConfig:
+        LogGroup: !Ref DailyReportLogGroup
       Environment:
         Variables:
           S3_BUCKET_NAME: !Ref TrufoStorageBucket
@@ -373,7 +402,10 @@ Resources:
           LAMBDA_FUNCTION_NAME: !Ref TrufoLambdaFunction
           API_GATEWAY_NAME: !Ref AWS::StackName
       Policies:
-        - arn:aws:iam::aws:policy/AmazonS3ReadOnlyAccess
+        - S3ReadPolicy:
+            BucketName: !Ref TrufoStorageBucket
+        - KMSDecryptPolicy:
+            KeyId: !Ref TrufoDataKey
         - arn:aws:iam::aws:policy/CloudWatchReadOnlyAccess
         - Version: '2012-10-17'
           Statement:
@@ -397,6 +429,13 @@ Resources:
                 "reportType": "daily",
                 "adminEmail": "${AdminEmail}"
               }
+
+  DailyReportLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: HasAdminEmail
+    Properties:
+      LogGroupName: !Sub '/trufo/${AWS::StackName}/daily-report'
+      RetentionInDays: 30
 
 Outputs:
   ApiGatewayUrl:
