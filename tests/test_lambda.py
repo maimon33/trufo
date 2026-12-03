@@ -219,6 +219,15 @@ def test_totp_access(lf):
     assert access(lf, obj, totpCode=recovery)[0]['statusCode'] == 200
 
 
+def test_totp_access_locks_out_after_repeated_wrong_codes(lf):
+    _, created = create(lf, 'a@example.com', securityType='totp')
+    obj, totp = created['object'], created['security']['totpSecret']
+    for _ in range(lf.MAX_TOTP_ATTEMPTS):
+        assert access(lf, obj, totpCode='000000')[0]['statusCode'] == 403
+    code = lf.generate_totp_for_time(totp, int(time.time() // 30))
+    assert access(lf, obj, totpCode=code)[0]['statusCode'] == 429
+
+
 def test_sign_in_code_resend_is_throttled(lf, monkeypatch):
     monkeypatch.setattr(lf, 'analyze_bot_behavior', lambda _: False)
     assert call(lf, 'POST', '/api/validate-email', {'email': 'a@example.com'})[0]['statusCode'] == 200
