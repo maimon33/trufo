@@ -290,6 +290,19 @@ def test_cors_is_limited_to_app_origin(lf):
     assert response['headers']['Access-Control-Allow-Origin'] == 'https://trufo.maimons.dev'
 
 
+def test_responses_carry_security_headers(lf):
+    response, _ = call(lf, 'OPTIONS', '/api/objects')
+    h = response['headers']
+    assert h['X-Content-Type-Options'] == 'nosniff'
+    assert h['X-Frame-Options'] == 'DENY'
+    assert h['Referrer-Policy'] == 'no-referrer'
+    assert 'max-age=' in h['Strict-Transport-Security']
+    assert "frame-ancestors 'none'" in h['Content-Security-Policy']
+    redirect = call(lf, 'GET', '/manage')[0]
+    assert redirect['statusCode'] == 302
+    assert 'max-age=' in redirect['headers']['Strict-Transport-Security']
+
+
 def test_missing_pwa_asset_is_404_not_index(lf):
     response, _ = call(lf, 'GET', '/app/assets/index-gone.js')
     assert response['statusCode'] == 404

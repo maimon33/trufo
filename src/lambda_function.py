@@ -405,13 +405,29 @@ def lambda_handler(event, context):
         print(f"Error: {str(e)}")
         return cors_response(500, {'error': 'Internal server error'})
 
+SECURITY_HEADERS = {
+    'Strict-Transport-Security': 'max-age=31536000',
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'no-referrer',
+    'Content-Security-Policy': (
+        "default-src 'self'; "
+        "script-src 'self' https://static.cloudflareinsights.com; "
+        "style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data:; "
+        "connect-src 'self' https://cloudflareinsights.com; "
+        "frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+    ),
+}
+
 def cors_response(status_code: int, data: Dict[str, Any], content_type: str = 'application/json') -> Dict[str, Any]:
     """Helper to create CORS-enabled response"""
     headers = {
         'Access-Control-Allow-Origin': get_base_url(),
         'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
         'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-        'Content-Type': content_type
+        'Content-Type': content_type,
+        **SECURITY_HEADERS,
     }
 
     if content_type in ('text/html', 'text/plain'):
@@ -426,7 +442,7 @@ def cors_response(status_code: int, data: Dict[str, Any], content_type: str = 'a
     }
 
 def redirect_response(location: str) -> Dict[str, Any]:
-    return {'statusCode': 302, 'headers': {'Location': location}, 'body': ''}
+    return {'statusCode': 302, 'headers': {'Location': location, **SECURITY_HEADERS}, 'body': ''}
 
 def normalize_email(email: str) -> str:
     """Normalize email address to prevent abuse"""
