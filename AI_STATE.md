@@ -45,3 +45,7 @@
 - Object limit/metrics use the session email; PWA create now sends `email` (was returning 401).
 - Added pytest suite and CI test gate.
 - Follow-up: deploying rotates `ENCRYPTION_KEY`, so all existing share links stop working; set `CERTIFICATE_ARN` secret before merging.
+### 2026-12-03 — First successful deploy since May; deploy role fixed
+- Every deploy from June to 2026-12-03 rolled back (generated secrets missing `SecretStringTemplate`; deploy role lacked KMS/Secrets Manager/WAF), while CI showed success because `sam deploy | grep` ran without `pipefail`. Both fixed; prod now runs this repo's code on python3.13 (stack `UPDATE_COMPLETE` 09:41 UTC).
+- GitHub deploy role `trufo-github-actions-role-prod` (inline policy `trufo-github-actions-policy`) is no longer managed by any IaC (it came from the removed `terraform/`). Added `secretsmanager:*`, `kms:*`, `wafv2:*` by hand. It also has `iam:*`; consider scoping it down.
+- Share links created before this deploy no longer work (ENCRYPTION_KEY rotated). Extension released as v1.0.3 with session auth.
