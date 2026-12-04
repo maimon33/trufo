@@ -58,6 +58,7 @@ def _serve_pwa(file_path: str) -> Dict[str, Any]:
                 'Content-Type': content_type,
                 'Cache-Control': cache,
                 'Access-Control-Allow-Origin': '*',
+                **SECURITY_HEADERS,
             },
             'body': raw.decode('utf-8'),
         }
@@ -68,6 +69,7 @@ def _serve_pwa(file_path: str) -> Dict[str, Any]:
                 'Content-Type': content_type,
                 'Cache-Control': cache,
                 'Access-Control-Allow-Origin': '*',
+                **SECURITY_HEADERS,
             },
             'body': base64.b64encode(raw).decode(),
             'isBase64Encoded': True,

@@ -304,6 +304,14 @@ def test_responses_carry_security_headers(lf):
     assert 'max-age=' in redirect['headers']['Strict-Transport-Security']
 
 
+def test_pwa_files_carry_security_headers(lf, tmp_path, monkeypatch):
+    (tmp_path / 'index.html').write_text('<html></html>')
+    monkeypatch.setattr(lf, '_PWA_DIR', str(tmp_path))
+    response, _ = call(lf, 'GET', '/app/')
+    assert response['statusCode'] == 200
+    assert "frame-ancestors 'none'" in response['headers']['Content-Security-Policy']
+
+
 def test_missing_pwa_asset_is_404_not_index(lf):
     response, _ = call(lf, 'GET', '/app/assets/index-gone.js')
     assert response['statusCode'] == 404
