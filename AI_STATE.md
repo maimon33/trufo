@@ -36,6 +36,12 @@
 
 ## Session Log
 
+### 2026-12-04 — Docs split; MED/LOW pentest fixes live; CSP nonce
+- README cut to an index; deployment, API, operations, SES and `docs/security/` (one file per topic) under `docs/`. Security docs list controls only, never open findings (repo is public).
+- Merged #12–#15 (security headers, `/api/info` removed, share secret in URL fragment, stage throttle 50 rps + 50 reserved concurrency, deploy `concurrency` guard). The guard works: superseded runs are cancelled, the latest deploys all of `main`.
+- #17: PWA static files lacked the security headers. HTML responses now get a per-response `script-src` nonce; Cloudflare (Free plan, Bot Fight Mode, JS detections can't be disabled) copies it onto its injected inline scripts, including the ones it creates in its hidden iframe. Verified live: no CSP violations. Never add `'unsafe-inline'`.
+- Still open: M2 (permissions boundary on the deploy role, tighten its `kms:*`), M6 (API access logs; needs the account-level API Gateway CloudWatch role), L3–L5, app-layer encryption of `totpSecret`/`recoveryCodes`.
+
 ### 2026-12-03 — Pentest remediation batch 2 (MED/LOW, PRs #12–#15)
 - **M5 (#12)** — security headers on every response (`cors_response` + redirects): HSTS (host-only), `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and a CSP scoped to real usage (script-src self + Cloudflare beacon, img-src self+data: for QR, connect-src self+cloudflareinsights). CSP to be confirmed in Chrome post-deploy.
 - **L1 (#13)** — removed the unauthenticated `/api/info/{token}` metadata endpoint (unused by the PWA; it leaked type/securityType/oneTimeAccess with no secret).
