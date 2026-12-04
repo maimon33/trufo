@@ -1,332 +1,41 @@
-# 🔒 Trufo - Secure Object Storage
+# Trufo
 
-Trufo is a serverless secret storage service built with AWS Lambda and S3. Create and share temporary encrypted objects with email validation, TOTP 2FA, and automatic expiration.
+Share secrets through time-limited links. Owners sign in by email; viewers need no account.
 
-## Mobile App (PWA)
+Live at [trufo.maimons.dev](https://trufo.maimons.dev) · installable PWA at `/app/` · [Chrome extension](https://github.com/maimon33/chrome-extensions)
 
-Trufo ships a Progressive Web App at `/app` — same Lambda, no extra infrastructure. Works on iOS and Android.
+## Features
 
-- **Install**: open `yourdomain.com/app` in mobile Safari or Chrome → "Add to Home Screen"
-- **Auth**: passwordless via magic link email or 6-digit OTP (no password, no Google account)
-- **Share**: native share sheet — tap Share, pick WhatsApp / iMessage / copy link
-- **Offline shell**: loads instantly even without signal, API calls always go live
+- **Secret types**: text, boolean, or toggle (flips on every read)
+- **Expiry**: 1 hour to 1 year, plus optional one-time read
+- **Viewer checks**: notify the owner on view, require a TOTP code, require owner approval (any combination)
+- **Passwordless sign-in**: email OTP or magic link
+- **Serverless**: one Python Lambda behind API Gateway, S3 + KMS storage, SES email; no database
 
-Source lives in `pwa/` and is built + bundled into the Lambda at deploy time.
-
-## Chrome Extension
-
-Create secrets from any tab without leaving your browser. The extension stores your auth session for up to 24 hours so one-click sharing is always one click away.
-
-→ **[maimon33/chrome-extensions](https://github.com/maimon33/chrome-extensions)** — source and releases
-
-## ✨ Features
-
-- **🔐 Secure Storage**: Email validation; KMS encryption at rest in S3
-- **⏰ Auto-Expiration**: Objects automatically deleted after TTL
-- **🔑 TOTP 2FA**: Optional two-factor authentication
-- **🔄 Toggle Objects**: Boolean objects that flip on each access
-- **📱 One-Time Access**: Self-destructing objects
-- **🌐 Web Interface**: PWA at `/app/` with secret management
-- **📧 Email Validation**: Amazon SES integration with DKIM
-- **📊 Admin Monitoring**: Daily reports, usage alerts, kill switches
-- **🛡️ Enterprise Controls**: Real-time monitoring and operational dashboards
-- **🏗️ Serverless**: AWS Lambda + S3 architecture
-- **💰 Cost Effective**: No DynamoDB charges
-
-## 🏗️ Architecture
-
-```
-┌─────────────────┐    ┌─────────────────┐    ┌─────────────────┐
-│   Lambda        │    │   S3 Bucket     │    │   Amazon        │
-│   Function      │◄──►│   Storage       │    │   SES           │
-│                 │    │                 │    │                 │
-│ • Web Interface │    │ • User Objects  │    │ • Email         │
-│ • API Endpoints │    │ • Token Index   │    │ • Validation    │
-│ • Auth System   │    │ • Encryption    │    │ • Delivery      │
-└─────────────────┘    └─────────────────┘    └─────────────────┘
-```
-
-## 🚀 Quick Deployment
-
-### Prerequisites
-- AWS CLI configured with appropriate permissions
-- AWS SAM CLI installed
-- Python 3.13
-
-### 1. Deploy Infrastructure
+## Quick start
 
 ```bash
-# Clone the repository
-git clone https://github.com/maimon33/trufo.git
-cd trufo
-
-# Build and deploy
 cd sam
 sam build
-sam deploy --guided
+sam deploy --guided   # stack name: trufo-api
 ```
 
-### 2. Configure Parameters
+Verify the sender address in SES, then open the `WebsiteURL` stack output. Pushes to `main` deploy automatically through GitHub Actions.
 
-During `sam deploy --guided`, you'll be prompted for:
-
-- **FromEmail**: Email address for notifications (must verify in SES)
-- **AdminEmail**: Admin email for alerts and daily reports (optional)
-- **DailyUsageThreshold**: Daily object creation threshold for alerts (default: 1000)
-- **MonthlyUsageThreshold**: Monthly object creation threshold for alerts (default: 10000)
-- **EnableKillSwitch**: Enable emergency kill switch (default: false)
-- **DomainName**: Custom domain (optional, e.g., trufo.example.com)
-- **CertificateArn**: ACM certificate ARN for the custom domain (required with DomainName)
-- **HostedZoneId**: Route53 hosted zone ID (optional)
-- **SESEmailDomain**: Domain for SES email deliverability (optional)
-
-### 3. Verify SES Email
+## Development
 
 ```bash
-# Verify your email address in Amazon SES
-aws ses verify-email-identity --email-address noreply@yourdomain.com
-
-# Check verification status
-aws ses get-identity-verification-attributes --identities noreply@yourdomain.com
+pip install -r tests/requirements.txt && pytest -q tests   # backend
+npm --prefix pwa ci && npm --prefix pwa run dev            # PWA
 ```
 
-### 4. Configure GitHub (Optional)
+## Docs
 
-For automatic deployments, set these GitHub repository variables:
-
-```
-AWS_ROLE_ARN      # From CloudFormation output
-FROM_EMAIL        # SES verified email
-DOMAIN_NAME       # Custom domain (optional)
-CERTIFICATE_ARN   # ACM cert for DOMAIN_NAME (required if DOMAIN_NAME is set)
-HOSTED_ZONE_ID    # Route53 zone ID (optional)
-```
-
-## 🌐 Usage
-
-### Web Interface
-
-After deployment, access your Trufo instance through:
-
-1. **API Gateway** (default): Feature-complete interface
-   - **Main Interface**: `https://{api-id}.execute-api.{region}.amazonaws.com/Prod/`
-   - **Access Objects**: `https://{api-id}.execute-api.{region}.amazonaws.com/Prod/access/{token}`
-   - **Secret Management**: `https://{api-id}.execute-api.{region}.amazonaws.com/Prod/secret/{token}`
-
-2. **Custom Domain** (recommended): User-friendly URLs
-   - **Main Interface**: `https://trufo.yourdomain.com/`
-   - **Access Objects**: `https://trufo.yourdomain.com/access/{token}`
-   - **Secret Management**: `https://trufo.yourdomain.com/secret/{token}`
-
-#### Web Interface Features:
-- **📧 Email Authentication**: Verify email to create secrets
-- **📋 My Secrets**: List and manage your created secrets
-- **🔄 Return Navigation**: Easy switching between create and list views
-- **🔥 One-time Access**: Option to delete after first read
-- **⚠️ TTL Configuration**: Set expiration from 1 hour to 1 year
-- **🔒 Security Levels**: None, Email Notification, TOTP 2FA
-
-### Get Your URLs
-
-```bash
-# Get Lambda Function URL
-aws cloudformation describe-stacks --stack-name trufo-app \
-  --query 'Stacks[0].Outputs[?OutputKey==`FunctionUrl`].OutputValue' --output text
-
-# Get API Gateway URL
-aws cloudformation describe-stacks --stack-name trufo-app \
-  --query 'Stacks[0].Outputs[?OutputKey==`ApiGatewayUrl`].OutputValue' --output text
-
-# Get Custom Domain URL (if configured)
-aws cloudformation describe-stacks --stack-name trufo-app \
-  --query 'Stacks[0].Outputs[?OutputKey==`WebsiteURL`].OutputValue' --output text
-```
-
-### API Endpoints
-
-Use any of the base URLs above with these API paths:
-
-```bash
-# Create an object
-curl -X POST https://your-base-url/api/objects \
-  -H "Content-Type: application/json" \
-  -d '{
-    "name": "my-secret",
-    "type": "string",
-    "content": "Hello World!",
-    "ttl": "24h",
-    "ownerEmail": "user@example.com",
-    "security": "none",
-    "oneTimeAccess": false
-  }'
-
-# Access an object
-curl "https://your-base-url/api/access/abc123?secret=user-secret"
-
-# List user secrets
-curl -X POST https://your-base-url/api/list-secrets \
-  -H "Content-Type: application/json" \
-  -d '{"email": "user@example.com", "session": "<session from verify-code>"}'
-
-# Send email validation
-curl -X POST https://your-base-url/api/validate-email \
-  -H "Content-Type: application/json" \
-  -d '{"email": "user@example.com"}'
-
-# Verify email code
-curl -X POST https://your-base-url/api/verify-code \
-  -H "Content-Type: application/json" \
-  -d '{"email": "user@example.com", "code": "123456"}'
-```
-
-## 📁 Project Structure
-
-```
-trufo/
-├── src/                      # Application source code
-│   ├── lambda_function.py    # Main Lambda handler
-│   ├── reports.py            # Daily reporting system
-│   ├── pwa_static/           # PWA build output (generated by CI, gitignored)
-│   └── requirements.txt      # Python dependencies
-├── pwa/                      # Mobile PWA source (React + Vite)
-│   ├── src/                  # React components and pages
-│   ├── public/               # manifest.json, sw.js, icons
-│   └── package.json
-├── sam/                      # SAM deployment
-│   └── template.yaml         # Infrastructure as Code (SAM)
-├── .github/workflows/        # CI/CD automation
-│   └── deploy.yml           # SAM deployment workflow
-├── README.md                # This file
-├── ADMIN_OPERATIONS_GUIDE.md # Admin monitoring and operations
-├── SES_SETUP_GUIDE.md       # Email deliverability setup
-└── deploy.md               # Deployment instructions
-```
-
-## 🔧 Configuration
-
-### Custom Domain Setup
-
-1. **With Route53** (automatic):
-   ```bash
-   sam deploy --parameter-overrides \
-     DomainName="trufo.example.com" \
-     HostedZoneId="Z1D633PJN98FT9"
-   ```
-
-2. **External DNS** (manual):
-   ```bash
-   # Get DNS target from CloudFormation outputs
-   aws cloudformation describe-stacks --stack-name trufo-app \
-     --query 'Stacks[0].Outputs[?OutputKey==`DNSTarget`].OutputValue' --output text
-
-   # Get complete DNS instructions
-   aws cloudformation describe-stacks --stack-name trufo-app \
-     --query 'Stacks[0].Outputs[?OutputKey==`ExternalDNSInstructions`].OutputValue' --output text
-   ```
-
-### Admin Monitoring Setup
-
-Deploy with monitoring features:
-
-```bash
-sam deploy --parameter-overrides \
-  AdminEmail="admin@yourcompany.com" \
-  DailyUsageThreshold=1000 \
-  MonthlyUsageThreshold=10000 \
-  EnableKillSwitch=false
-```
-
-This enables:
-- **Daily Email Reports**: Usage statistics, storage stats, error summaries
-- **Real-time Alerts**: High usage, high error rates via SNS
-- **Emergency Kill Switch**: API Gateway throttling controls
-- **CloudWatch Dashboard**: Monitoring metrics and trends
-
-See [ADMIN_OPERATIONS_GUIDE.md](ADMIN_OPERATIONS_GUIDE.md) for complete operational procedures.
-
-### SES Production Access
-
-For production use, request SES production access:
-1. Visit [AWS SES Console](https://console.aws.amazon.com/ses/)
-2. Go to "Sending statistics" → "Request production access"
-3. Complete the form with your use case
-
-For email deliverability setup, see [SES_SETUP_GUIDE.md](SES_SETUP_GUIDE.md)
-
-### Environment Variables
-
-Lambda automatically receives these environment variables:
-
-- `S3_BUCKET_NAME`: S3 bucket for object storage
-- `FROM_EMAIL`: SES verified sender email
-- `SES_EMAIL_DOMAIN`: SES sending domain used for Easy DKIM (set via the deploy workflow)
-- `ENCRYPTION_KEY`: HMAC key for per-object share secrets (generated in Secrets Manager)
-- `SESSION_SIGNING_KEY`: HMAC key for owner sessions (generated in Secrets Manager)
-
-## 🛠️ Development
-
-### Testing Lambda Locally
-
-```bash
-# Start local API
-sam local start-api
-
-# Test specific function
-sam local invoke TrufoLambdaFunction --event events/test-event.json
-```
-
-## 📊 Storage Structure
-
-Objects are stored in S3 with this structure:
-
-```
-s3://bucket-name/
-├── users/
-│   ├── {email-hash}/
-│   │   ├── strings/{name}.json
-│   │   ├── booleans/{name}.json
-│   │   └── toggles/{name}.json
-└── tokens/
-    └── {token}.json → reference to actual object
-```
-
-## 🔐 Security Features
-
-- **Email Verification**: Required for object creation
-- **Encryption at rest**: secret content is AES-256-GCM encrypted at the application layer (key derived from `ENCRYPTION_KEY`) **and** S3 SSE-KMS with a stack-owned key. Note: `totpSecret`/recovery codes are currently protected by SSE-KMS only.
-- **Owner Sessions**: 24h HMAC-signed sessions issued after OTP / magic-link sign-in
-- **TOTP MFA**: Optional 2FA using authenticator apps
-- **TTL Expiration**: Automatic cleanup of expired objects
-- **One-Time Access**: Objects deleted after single read
-- **HTTPS Only**: All communication encrypted in transit
-
-## 💰 Cost Optimization
-
-This architecture is optimized for cost:
-
-- **No DynamoDB**: Only S3 storage costs (~$0.023/GB/month)
-- **Lambda Efficiency**: Pay-per-request pricing
-- **No CloudFront**: Direct Function URL access
-- **Automatic Cleanup**: Expired objects removed automatically
-
-## 🤝 Contributing
-
-1. Fork the repository
-2. Create your feature branch (`git checkout -b feature/amazing-feature`)
-3. Commit your changes (`git commit -m 'Add amazing feature'`)
-4. Push to the branch (`git push origin feature/amazing-feature`)
-5. Open a Pull Request
-
-## 📄 License
-
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
-
-## 🆘 Support
-
-- **Issues**: [GitHub Issues](https://github.com/maimon33/trufo/issues)
-- **Documentation**: This README and inline code comments
-- **AWS Support**: [AWS Documentation](https://docs.aws.amazon.com/)
-
----
-
-Made with ❤️ using AWS Lambda + S3
+| | |
+|---|---|
+| [Deployment](docs/deployment.md) | Parameters, custom domain, CI |
+| [API](docs/api.md) | HTTP routes |
+| [Security](docs/security/README.md) | Auth, share links, encryption, infrastructure |
+| [Operations](docs/operations.md) | Reports, alerts, kill switch |
+| [SES setup](docs/ses-setup.md) | Email deliverability (SPF, DKIM, DMARC) |
+| [CLAUDE.md](CLAUDE.md) / [AI_STATE.md](AI_STATE.md) | Notes for AI coding agents |
