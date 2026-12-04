@@ -26,6 +26,7 @@ def create(lf, email, **overrides):
     ('POST', '/api/toggle'),
     ('POST', '/api/cleanup'),
     ('GET', '/api/check-auth'),
+    ('GET', '/api/info/sometoken'),
 ])
 def test_removed_routes_return_404(lf, method, path):
     response, _ = call(lf, method, path, {'email': 'a@example.com', 'cleanup_key': 'x'}, {'email': 'a@example.com', 'id': '1'})

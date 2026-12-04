@@ -395,9 +395,6 @@ def lambda_handler(event, context):
             return decide_access_request(path[len('/api/access-requests/'):-len('/decision')], body)
         elif path.startswith('/api/access-requests/') and method == 'GET':
             return get_access_request(path[len('/api/access-requests/'):], query_params)
-        elif path.startswith('/api/info/') and method == 'GET':
-            token = path.split('/api/info/')[1]
-            return get_object_info(token)
         else:
             return cors_response(404, {'error': 'Not found'})
 
@@ -1209,28 +1206,6 @@ def create_object(body: Dict[str, Any]) -> Dict[str, Any]:
     except Exception as e:
         print(f"Failed to create object: {e}")
         return cors_response(500, {'error': 'Failed to create object'})
-
-def get_object_info(token: str) -> Dict[str, Any]:
-    """Return object metadata (oneTimeAccess, type) without consuming the secret"""
-    try:
-        token_key = f"tokens/{token}.json"
-        token_obj = s3_client.get_object(Bucket=BUCKET_NAME, Key=token_key)
-        token_data = json.loads(token_obj['Body'].read())
-
-        object_obj = s3_client.get_object(Bucket=BUCKET_NAME, Key=token_data['s3_key'])
-        object_data = json.loads(object_obj['Body'].read())
-
-        return cors_response(200, {
-            'oneTimeAccess': object_data.get('oneTimeAccess', False),
-            'type': object_data.get('type'),
-            'securityType': security_label(object_data)
-        })
-    except s3_client.exceptions.NoSuchKey:
-        return cors_response(404, {'error': 'Object not found or invalid token'})
-    except Exception as e:
-        print(f"Failed to retrieve object info: {e}")
-        return cors_response(500, {'error': 'Failed to retrieve object info'})
-
 
 def load_shared_object(token: str, secret: str):
     """Resolve a share link to (token_data, object_data, None), or (None, None, error_response).
