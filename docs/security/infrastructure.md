@@ -11,7 +11,7 @@
 ## Web
 
 - CORS allows only the app's own origin.
-- Every response carries HSTS, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and a Content Security Policy limited to the app's own origin (plus Cloudflare analytics).
+- Every response carries HSTS, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and a Content Security Policy limited to the app's own origin (plus Cloudflare analytics). HTML pages get a fresh `script-src` nonce on every response, which Cloudflare copies onto its injected bot-detection script; no other inline script can run.
 
 ## IAM
 
