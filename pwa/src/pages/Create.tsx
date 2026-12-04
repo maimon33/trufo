@@ -79,7 +79,7 @@ export default function Create() {
   }
 
   const shareUrl = result
-    ? `${window.location.origin}/access/${result.token}?secret=${result.accessSecret}`
+    ? `${window.location.origin}/access/${result.token}#secret=${result.accessSecret}`
     : ''
 
   const handleShare = async () => {

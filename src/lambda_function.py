@@ -395,9 +395,6 @@ def lambda_handler(event, context):
             return decide_access_request(path[len('/api/access-requests/'):-len('/decision')], body)
         elif path.startswith('/api/access-requests/') and method == 'GET':
             return get_access_request(path[len('/api/access-requests/'):], query_params)
-        elif path.startswith('/api/info/') and method == 'GET':
-            token = path.split('/api/info/')[1]
-            return get_object_info(token)
         else:
             return cors_response(404, {'error': 'Not found'})
 
@@ -405,13 +402,29 @@ def lambda_handler(event, context):
         print(f"Error: {str(e)}")
         return cors_response(500, {'error': 'Internal server error'})
 
+SECURITY_HEADERS = {
+    'Strict-Transport-Security': 'max-age=31536000',
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'no-referrer',
+    'Content-Security-Policy': (
+        "default-src 'self'; "
+        "script-src 'self' https://static.cloudflareinsights.com; "
+        "style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data:; "
+        "connect-src 'self' https://cloudflareinsights.com; "
+        "frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+    ),
+}
+
 def cors_response(status_code: int, data: Dict[str, Any], content_type: str = 'application/json') -> Dict[str, Any]:
     """Helper to create CORS-enabled response"""
     headers = {
         'Access-Control-Allow-Origin': get_base_url(),
         'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
         'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-        'Content-Type': content_type
+        'Content-Type': content_type,
+        **SECURITY_HEADERS,
     }
 
     if content_type in ('text/html', 'text/plain'):
@@ -426,7 +439,7 @@ def cors_response(status_code: int, data: Dict[str, Any], content_type: str = 'a
     }
 
 def redirect_response(location: str) -> Dict[str, Any]:
-    return {'statusCode': 302, 'headers': {'Location': location}, 'body': ''}
+    return {'statusCode': 302, 'headers': {'Location': location, **SECURITY_HEADERS}, 'body': ''}
 
 def normalize_email(email: str) -> str:
     """Normalize email address to prevent abuse"""
@@ -1013,7 +1026,7 @@ def list_user_secrets(body: Dict[str, Any]) -> Dict[str, Any]:
                         'created': obj_created,
                         'one_time': obj_data.get('oneTimeAccess', False),
                         'access_count': obj_data.get('hitCount', 0),
-                        'access_url': f"{get_base_url()}/access/{obj_token}?secret={obj_access_secret}",
+                        'access_url': f"{get_base_url()}/access/{obj_token}#secret={obj_access_secret}",
                         's3_key': obj['Key'],
                         'totp_secret': obj_data.get('totpSecret') if security_flags(obj_data)['totp'] else None,
                         'totp_qr': totp_uri(obj_data.get('name', ''), obj_data['totpSecret']) if security_flags(obj_data)['totp'] and obj_data.get('totpSecret') else None,
@@ -1193,28 +1206,6 @@ def create_object(body: Dict[str, Any]) -> Dict[str, Any]:
     except Exception as e:
         print(f"Failed to create object: {e}")
         return cors_response(500, {'error': 'Failed to create object'})
-
-def get_object_info(token: str) -> Dict[str, Any]:
-    """Return object metadata (oneTimeAccess, type) without consuming the secret"""
-    try:
-        token_key = f"tokens/{token}.json"
-        token_obj = s3_client.get_object(Bucket=BUCKET_NAME, Key=token_key)
-        token_data = json.loads(token_obj['Body'].read())
-
-        object_obj = s3_client.get_object(Bucket=BUCKET_NAME, Key=token_data['s3_key'])
-        object_data = json.loads(object_obj['Body'].read())
-
-        return cors_response(200, {
-            'oneTimeAccess': object_data.get('oneTimeAccess', False),
-            'type': object_data.get('type'),
-            'securityType': security_label(object_data)
-        })
-    except s3_client.exceptions.NoSuchKey:
-        return cors_response(404, {'error': 'Object not found or invalid token'})
-    except Exception as e:
-        print(f"Failed to retrieve object info: {e}")
-        return cors_response(500, {'error': 'Failed to retrieve object info'})
-
 
 def load_shared_object(token: str, secret: str):
     """Resolve a share link to (token_data, object_data, None), or (None, None, error_response).

@@ -26,6 +26,7 @@ def create(lf, email, **overrides):
     ('POST', '/api/toggle'),
     ('POST', '/api/cleanup'),
     ('GET', '/api/check-auth'),
+    ('GET', '/api/info/sometoken'),
 ])
 def test_removed_routes_return_404(lf, method, path):
     response, _ = call(lf, method, path, {'email': 'a@example.com', 'cleanup_key': 'x'}, {'email': 'a@example.com', 'id': '1'})
@@ -290,6 +291,19 @@ def test_cors_is_limited_to_app_origin(lf):
     assert response['headers']['Access-Control-Allow-Origin'] == 'https://trufo.maimons.dev'
 
 
+def test_responses_carry_security_headers(lf):
+    response, _ = call(lf, 'OPTIONS', '/api/objects')
+    h = response['headers']
+    assert h['X-Content-Type-Options'] == 'nosniff'
+    assert h['X-Frame-Options'] == 'DENY'
+    assert h['Referrer-Policy'] == 'no-referrer'
+    assert 'max-age=' in h['Strict-Transport-Security']
+    assert "frame-ancestors 'none'" in h['Content-Security-Policy']
+    redirect = call(lf, 'GET', '/manage')[0]
+    assert redirect['statusCode'] == 302
+    assert 'max-age=' in redirect['headers']['Strict-Transport-Security']
+
+
 def test_missing_pwa_asset_is_404_not_index(lf):
     response, _ = call(lf, 'GET', '/app/assets/index-gone.js')
     assert response['statusCode'] == 404
@@ -303,6 +317,12 @@ def update(lf, email, s3_key, **fields):
 def owned_key(lf, email, token):
     _, listed = call(lf, 'POST', '/api/list-secrets', {'email': email, 'session': lf.generate_owner_session(email)})
     return next(s for s in listed['secrets'] if s['token'] == token)
+
+
+def test_share_link_puts_secret_in_fragment(lf):
+    _, created = create(lf, 'a@example.com')
+    url = owned_key(lf, 'a@example.com', created['object']['token'])['access_url']
+    assert '#secret=' in url and '?secret=' not in url
 
 
 def test_update_edits_all_fields_and_keeps_link(lf):
