@@ -58,7 +58,7 @@ def _serve_pwa(file_path: str) -> Dict[str, Any]:
                 'Content-Type': content_type,
                 'Cache-Control': cache,
                 'Access-Control-Allow-Origin': '*',
-                **SECURITY_HEADERS,
+                **(_page_security_headers() if content_type == 'text/html' else SECURITY_HEADERS),
             },
             'body': raw.decode('utf-8'),
         }
@@ -74,6 +74,13 @@ def _serve_pwa(file_path: str) -> Dict[str, Any]:
             'body': base64.b64encode(raw).decode(),
             'isBase64Encoded': True,
         }
+
+
+def _page_security_headers() -> Dict[str, str]:
+    # Cloudflare copies this nonce onto the bot-detection script it injects into HTML pages.
+    nonce = secrets.token_urlsafe(16)
+    csp = SECURITY_HEADERS['Content-Security-Policy'].replace("script-src 'self'", f"script-src 'self' 'nonce-{nonce}'")
+    return {**SECURITY_HEADERS, 'Content-Security-Policy': csp}
 
 # AWS clients
 s3_client = boto3.client('s3')

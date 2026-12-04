@@ -309,7 +309,10 @@ def test_pwa_files_carry_security_headers(lf, tmp_path, monkeypatch):
     monkeypatch.setattr(lf, '_PWA_DIR', str(tmp_path))
     response, _ = call(lf, 'GET', '/app/')
     assert response['statusCode'] == 200
-    assert "frame-ancestors 'none'" in response['headers']['Content-Security-Policy']
+    csp = response['headers']['Content-Security-Policy']
+    assert "frame-ancestors 'none'" in csp
+    assert "script-src 'self' 'nonce-" in csp
+    assert call(lf, 'GET', '/app/')[0]['headers']['Content-Security-Policy'] != csp
 
 
 def test_missing_pwa_asset_is_404_not_index(lf):
