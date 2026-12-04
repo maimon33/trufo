@@ -3,12 +3,15 @@
 ## Abuse limits
 
 - **WAF**: blocks an IP above 1,000 requests per 5 minutes.
+- **API Gateway stage**: 50 requests/second, burst 100.
+- **Lambda**: at most 50 concurrent executions.
 - **API Gateway usage plan**: request rate and quota limits; the kill switch sets them to zero (see [operations](../operations.md)).
 - Email sends are throttled per address (see [authentication](authentication.md)).
 
 ## Web
 
 - CORS allows only the app's own origin.
+- Every response carries HSTS, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and a Content Security Policy limited to the app's own origin (plus Cloudflare analytics).
 
 ## IAM
 

@@ -1,6 +1,8 @@
 # Share links
 
-A share link is `/access/{token}?secret=…`. The secret is `HMAC-SHA256(ENCRYPTION_KEY, "{token}:{email}:{createdAt}")`, so it can't be guessed from the token and isn't stored anywhere. Rotating `ENCRYPTION_KEY` invalidates every link.
+A share link is `/access/{token}#secret=…`. The secret sits in the URL fragment, which browsers never send to the server, so it stays out of access logs, proxies and `Referer` headers; the app sends it to the API itself. Older `?secret=` links still work.
+
+ The secret is `HMAC-SHA256(ENCRYPTION_KEY, "{token}:{email}:{createdAt}")`, so it can't be guessed from the token and isn't stored anywhere. Rotating `ENCRYPTION_KEY` invalidates every link.
 
 ## Viewer checks
 
