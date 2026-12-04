@@ -46,12 +46,10 @@
 - **L1 (#13)** — removed the unauthenticated `/api/info/{token}` metadata endpoint (unused by the PWA; it leaked type/securityType/oneTimeAccess with no secret).
 - **M1 (#14)** — share secret moved to the URL fragment (`#secret=`): backend `access_url` + `Create.tsx` emit it; `Access.tsx` reads the hash, falling back to `?secret=` for old links.
 - **M3/M4 + deploy guard (#15)** — API stage throttle (`MethodSettings` 50 rps / 100 burst — the real rate limit; the usage-plan "kill switch" never applied to the public API); `ReservedConcurrentExecutions: 50` on the main Lambda (account limit 1000); `concurrency` group in `deploy.yml` so concurrent merges can't collide on the stack (as happened merging #7–#10).
-- **M6 deferred** — API Gateway access logging needs the account-level CloudWatch Logs role (`apigateway get-account` → null), which the scoped deploy role can't set and is an account singleton. Do as a separate authorized live step (like C1), then add `AccessLogSetting` with a format that excludes query strings.
-- **M2 still open** — permissions boundary on the deploy role.
 
 ### 2026-12-03 — Pentest remediation batch (PRs #7–#10 + live C1)
 
-**C1 (CRITICAL) — applied to LIVE IAM, not a PR.** The deploy role `trufo-github-actions-role-prod` had an inline policy of `iam:*` (+14 other `service:*`) on `Resource:"*"`, assumable from any ref (`sub: repo:maimon33/trufo:*`); not in IaC. Applied the repo's `iam/github-deploy-policy.json` (scoped to `trufo-api-*`) as inline policy `trufo-github-actions-policy`, and tightened trust `sub` to exactly `repo:maimon33/trufo:ref:refs/heads/main`. CI only assumes it in the deploy job on push to main. Original admin policy backed up outside the repo. Follow-ups: M2 (permissions boundary so it can't escalate via `role/trufo-api-*`); confirm the next prod deploy works under the scoped policy.
+**C1 (CRITICAL) — applied to LIVE IAM, not a PR.** The deploy role `trufo-github-actions-role-prod` had an inline policy of `iam:*` (+14 other `service:*`) on `Resource:"*"`, assumable from any ref (`sub: repo:maimon33/trufo:*`); not in IaC. Applied the repo's `iam/github-deploy-policy.json` (scoped to `trufo-api-*`) as inline policy `trufo-github-actions-policy`, and tightened trust `sub` to exactly `repo:maimon33/trufo:ref:refs/heads/main`. CI only assumes it in the deploy job on push to main. Original admin policy backed up outside the repo.
 
 **H1 (PR #9) — auth keys out of the Lambda env.** `SESSION_SIGNING_KEY`/`ENCRYPTION_KEY` were plaintext env vars (readable via `lambda:GetFunctionConfiguration`). `_load_key` now fetches them from Secrets Manager at cold start by ARN; env holds only `SESSION_SECRET_ARN`/`ENCRYPTION_SECRET_ARN`. A direct env var of the same name still wins (tests/local). Lambda role gains `secretsmanager:GetSecretValue` on the two ARNs. No rotation — existing sessions/links keep working.
 
@@ -72,7 +70,7 @@
 - Follow-up: deploying rotates `ENCRYPTION_KEY`, so all existing share links stop working; set `CERTIFICATE_ARN` secret before merging.
 ### 2026-12-03 — First successful deploy since May; deploy role fixed
 - Every deploy from June to 2026-12-03 rolled back (generated secrets missing `SecretStringTemplate`; deploy role lacked KMS/Secrets Manager/WAF), while CI showed success because `sam deploy | grep` ran without `pipefail`. Both fixed; prod now runs this repo's code on python3.13 (stack `UPDATE_COMPLETE` 09:41 UTC).
-- GitHub deploy role `trufo-github-actions-role-prod` (inline policy `trufo-github-actions-policy`) is no longer managed by any IaC (it came from the removed `terraform/`). Added `secretsmanager:*`, `kms:*`, `wafv2:*` by hand. It also has `iam:*`; consider scoping it down.
+- GitHub deploy role `trufo-github-actions-role-prod` (inline policy `trufo-github-actions-policy`) is no longer managed by any IaC (it came from the removed `terraform/`). Added `secretsmanager:*`, `kms:*`, `wafv2:*` by hand.
 - Share links created before this deploy no longer work (ENCRYPTION_KEY rotated). Extension released as v1.0.3 with session auth.
 ### 2026-12-03 — Viewer fixes, owner approval, hardening, scoped deploy role (branch `fix-access-type`)
 - Access API now returns `name`/`type` (string secrets were shown as TRUE). PWA shows the one-time warning; access-alert email says when a one-time secret was deleted.
@@ -80,7 +78,6 @@
 - New `approval` security type (see CLAUDE.md auth model). PWA: Access page waiting state, `/approve/:requestId` page, Create option.
 - One-time race closed with `claim_once`; resend throttle; constant-time TOTP/recovery checks; paginated listing (`list_all`); CORS limited to the app origin; Copy works for FALSE.
 - Deploy role policy replaced with `iam/github-deploy-policy.json`: resources limited to the `trufo-api` stack (no route53, IAM only on `role/trufo-api-*`, S3 bucket-config only on the storage bucket). Derived from CloudTrail of the 2026-12-03 deploy and checked with `simulate-custom-policy`. It pins the API id `lcohyrzdy0`, usage plan `06ka9c` and KMS key `bbef4fb4…`: if those are replaced, update the policy.
-- Remaining risk: `iam:PutRolePolicy`/`CreateRole` on `role/trufo-api-*` still allows creating a powerful role with that prefix; a permissions boundary would close it.
 - Blank page after deploys: `sw.js` was cache-first for `index.html` and never changed (Vite `define` doesn't touch `public/`), so browsers kept an `index.html` pointing at deleted assets, and the server answered those with HTML. Now navigations are network-first and missing `/app/assets/*` returns 404.
 ### 2026-12-03 — TOTP QR codes and full secret editing (branch `totp-qr-edit`)
 - `update-object` takes any of `name`, `content`, `ttlHours` (new expiry counted from now), `oneTimeAccess`, `securityType` (type is fixed). Switching to `totp` creates a new key + backup codes and returns them as `security` (same shape as create); switching away clears them. Token, S3 key and share link never change.
