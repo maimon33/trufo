@@ -11,6 +11,7 @@
 - `sam/template.yaml` — all infra; secrets come from Secrets Manager dynamic references
 - `pwa/src/lib/api.ts` — client contract for every API route
 - `tests/` — pytest + moto; CI `test` job gates `deploy`
+- `docs/` — human docs: deployment, API, operations, SES, `security/` (one file per topic); README is a short index
 - `.github/workflows/deploy.yml` — push to `main` touching src/sam/pwa deploys to production
 - `iam/github-deploy-policy.json` — source of truth for the hand-managed deploy role's inline policy (apply with `aws iam put-role-policy`)
 
