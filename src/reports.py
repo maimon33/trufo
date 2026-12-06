@@ -33,7 +33,7 @@ _SECURITY_FLAGS = ['notify', 'totp', 'approval', 'recipient']
 SECURITY_LABELS = ['none'] + ['+'.join(combo)
                               for n in range(1, len(_SECURITY_FLAGS) + 1)
                               for combo in combinations(_SECURITY_FLAGS, n)]
-EMAIL_TYPES = ['verification', 'access_alert', 'magic_link', 'approval_request', 'recipient_verification']
+EMAIL_TYPES = ['verification', 'access_alert', 'magic_link', 'approval_request', 'recipient_verification', 'self_destruct']
 
 def daily_report_handler(event, context):
     """Generate and send daily usage report"""
