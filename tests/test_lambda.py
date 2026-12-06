@@ -425,3 +425,32 @@ def test_update_rejects_other_owner(lf):
     _, created = create(lf, 'a@example.com')
     key = owned_key(lf, 'a@example.com', created['object']['token'])['s3_key']
     assert update(lf, 'b@example.com', key, content='x')[0]['statusCode'] == 403
+
+
+def test_mask_email(lf):
+    assert lf.mask_email('john.doe@example.com') == 'j***@e***.com'
+    assert lf.mask_email('a@b.co.uk') == 'a***@b***.uk'
+
+
+def test_create_with_recipient_stores_encrypted_and_lists_it(lf):
+    _, created = create(lf, 'o@example.com', recipientEmail=' Bob@Example.com ')
+    assert created['object']['recipientHint'] == 'b***@e***.com'
+    raw = lf.s3_client.get_object(Bucket='trufo-test', Key=owned_key(lf, 'o@example.com', created['object']['token'])['s3_key'])['Body'].read().decode()
+    assert 'bob@example.com' not in raw
+    _, listed = call(lf, 'POST', '/api/list-secrets', {'email': 'o@example.com', 'session': lf.generate_owner_session('o@example.com')})
+    assert listed['secrets'][0]['recipient_email'] == 'bob@example.com'
+
+
+@pytest.mark.parametrize('bad', ['nope', 'a@b', 123])
+def test_invalid_recipient_rejected(lf, bad):
+    assert create(lf, 'o@example.com', recipientEmail=bad)[0]['statusCode'] == 400
+
+
+@pytest.mark.xfail(strict=True, reason='gate lands in Task 2')
+def test_update_sets_changes_and_clears_recipient(lf):
+    _, created = create(lf, 'o@example.com')
+    key = owned_key(lf, 'o@example.com', created['object']['token'])['s3_key']
+    update(lf, 'o@example.com', key, recipientEmail='r@example.com')
+    assert access(lf, created['object'])[1]['requiresRecipient']
+    update(lf, 'o@example.com', key, recipientEmail='')
+    assert access(lf, created['object'])[0]['statusCode'] == 200

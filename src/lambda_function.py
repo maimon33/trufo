@@ -7,6 +7,7 @@ import base64
 import hmac
 import html
 import secrets
+import re
 import mimetypes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from datetime import datetime, timedelta
@@ -559,10 +560,31 @@ SECURITY_FIELDS = {'notifyOnView': 'notify', 'requireTotp': 'totp', 'requireAppr
 
 def security_flags(obj: Dict[str, Any]) -> Dict[str, bool]:
     """Objects created before 2026-12-03 store a single securityType instead of flags."""
+    recipient = bool(obj.get('recipientEmail'))
     if 'requireTotp' in obj:
-        return {flag: bool(obj.get(field)) for field, flag in SECURITY_FIELDS.items()}
+        return {**{flag: bool(obj.get(field)) for field, flag in SECURITY_FIELDS.items()}, 'recipient': recipient}
     legacy = obj.get('securityType', 'basic')
-    return {'notify': legacy == 'basic', 'totp': legacy == 'totp', 'approval': legacy == 'approval'}
+    return {'notify': legacy == 'basic', 'totp': legacy == 'totp', 'approval': legacy == 'approval', 'recipient': recipient}
+
+def mask_email(email: str) -> str:
+    local, domain = email.split('@', 1)
+    return f"{local[0]}***@{domain[0]}***.{domain.rsplit('.', 1)[-1]}"
+
+def recipient_email(obj: Dict[str, Any]) -> Optional[str]:
+    return decrypt_content(obj['recipientEmail']) if obj.get('recipientEmail') else None
+
+def set_recipient(obj: Dict[str, Any], body: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Apply body['recipientEmail'] if present: falsy clears it, otherwise it must be a valid address."""
+    if 'recipientEmail' not in body:
+        return None
+    value = body['recipientEmail']
+    if not value:
+        obj.pop('recipientEmail', None)
+        return None
+    if not isinstance(value, str) or not re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+', value.strip()):
+        return cors_response(400, {'error': 'Invalid recipient email'})
+    obj['recipientEmail'] = encrypt_content(normalize_email(value))
+    return None
 
 def security_label(obj: Dict[str, Any]) -> str:
     return '+'.join(flag for flag, on in security_flags(obj).items() if on) or 'none'
@@ -1030,6 +1052,7 @@ def list_user_secrets(body: Dict[str, Any]) -> Dict[str, Any]:
                         'notify_on_view': security_flags(obj_data)['notify'],
                         'require_totp': security_flags(obj_data)['totp'],
                         'require_approval': security_flags(obj_data)['approval'],
+                        'recipient_email': recipient_email(obj_data),
                         'ttl': obj_data.get('ttl'),
                         'preview': preview,
                         'created': obj_created,
@@ -1152,6 +1175,9 @@ def create_object(body: Dict[str, Any]) -> Dict[str, Any]:
         'oneTimeAccess': body.get('oneTimeAccess', False),
     }
     totp_setup = apply_security(object_data, requested_security(body, security_flags({})))
+    recipient_error = set_recipient(object_data, body)
+    if recipient_error:
+        return recipient_error
 
     # Store in S3
     try:
@@ -1190,6 +1216,7 @@ def create_object(body: Dict[str, Any]) -> Dict[str, Any]:
                 'notifyOnView': object_data['notifyOnView'],
                 'requireTotp': object_data['requireTotp'],
                 'requireApproval': object_data['requireApproval'],
+                'recipientHint': mask_email(recipient_email(object_data)) if object_data.get('recipientEmail') else None,
                 'oneTimeAccess': body.get('oneTimeAccess', False),
                 'hitCount': 0,
                 'createdAt': object_data['createdAt'],
@@ -1819,6 +1846,9 @@ def update_object(body: Dict[str, Any]) -> Dict[str, Any]:
             obj_data['oneTimeAccess'] = bool(body['oneTimeAccess'])
 
         security = apply_security(obj_data, requested_security(body, security_flags(obj_data)))
+        recipient_error = set_recipient(obj_data, body)
+        if recipient_error:
+            return recipient_error
 
         s3_client.put_object(
             Bucket=BUCKET_NAME,
