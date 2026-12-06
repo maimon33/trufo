@@ -161,6 +161,9 @@ def is_resend_throttled(channel: str, normalized_email: str) -> bool:
 def approval_signature(request_id: str) -> str:
     return hmac.new(SESSION_SIGNING_KEY.encode(), f'approval:{request_id}'.encode(), hashlib.sha256).hexdigest()
 
+def recipient_signature(request_id: str) -> str:
+    return hmac.new(SESSION_SIGNING_KEY.encode(), f'recipient:{request_id}'.encode(), hashlib.sha256).hexdigest()
+
 def _auth_record_key(kind: str, identifier: str) -> str:
     return f'auth/{kind}/{identifier}.json'
 
@@ -401,6 +404,8 @@ def lambda_handler(event, context):
         elif path == '/api/access-requests' and method == 'POST':
             source_ip = event.get('requestContext', {}).get('identity', {}).get('sourceIp')
             return create_access_request(body, source_ip)
+        elif path == '/api/recipient-verifications' and method == 'POST':
+            return create_recipient_verification(body)
         elif path.startswith('/api/access-requests/') and path.endswith('/decision') and method == 'POST':
             return decide_access_request(path[len('/api/access-requests/'):-len('/decision')], body)
         elif path.startswith('/api/access-requests/') and method == 'GET':
@@ -1277,16 +1282,9 @@ def create_access_request(body: Dict[str, Any], source_ip: Optional[str]) -> Dic
         if not flags['approval']:
             return cors_response(400, {'error': 'This secret does not require approval'})
         if flags['totp']:
-            if totp_locked_out(token):
-                return cors_response(429, {'error': 'Too many invalid codes. Try again later.', 'requiresTOTP': True})
-            totp_code = body.get('totpCode')
-            totp_error = check_totp(object_data, totp_code)
+            totp_error = check_totp_gate(token, token_data, object_data, body.get('totpCode'))
             if totp_error:
-                if totp_code:
-                    record_totp_failure(token)
                 return totp_error
-            s3_client.put_object(Bucket=BUCKET_NAME, Key=token_data['s3_key'],
-                                 Body=json.dumps(object_data), ContentType='application/json')
 
         pending = get_auth_record('approval-pending', token)
         if pending and time.time() < pending['expires']:
@@ -1324,6 +1322,106 @@ def create_access_request(body: Dict[str, Any], source_ip: Optional[str]) -> Dic
     except Exception as e:
         print(f"Failed to create access request: {e}")
         return cors_response(500, {'error': 'Failed to create access request'})
+
+def check_totp_gate(token: str, token_data: Dict[str, Any], object_data: Dict[str, Any],
+                    code: Optional[str]) -> Optional[Dict[str, Any]]:
+    """TOTP check made before an email goes out; persists the object so a used backup code stays spent."""
+    if totp_locked_out(token):
+        return cors_response(429, {'error': 'Too many invalid codes. Try again later.', 'requiresTOTP': True})
+    totp_error = check_totp(object_data, code)
+    if totp_error:
+        if code:
+            record_totp_failure(token)
+        return totp_error
+    s3_client.put_object(Bucket=BUCKET_NAME, Key=token_data['s3_key'],
+                         Body=json.dumps(object_data), ContentType='application/json')
+    return None
+
+RECIPIENT_SENT_MESSAGE = "If that address is correct, we've sent it an email to open the secret."
+
+def recipient_challenge(object_data: Dict[str, Any], error: str = 'Email verification required') -> Dict[str, Any]:
+    return cors_response(403, {'error': error, 'requiresRecipient': True,
+                               'recipientHint': mask_email(recipient_email(object_data)),
+                               'requiresTOTP': security_flags(object_data)['totp']})
+
+def create_recipient_verification(body: Dict[str, Any]) -> Dict[str, Any]:
+    """Viewer types the recipient address; the code and link are emailed only if it matches, and the reply never says."""
+    token = body.get('token')
+    secret = body.get('secret')
+    email = body.get('email')
+    if not token or not secret or not isinstance(email, str):
+        return cors_response(400, {'error': 'Token, secret and email are required'})
+
+    try:
+        token_data, object_data, error = load_shared_object(token, secret)
+        if error:
+            return error
+        flags = security_flags(object_data)
+        if not flags['recipient']:
+            return cors_response(400, {'error': 'This secret does not require email verification'})
+        if flags['totp']:
+            totp_error = check_totp_gate(token, token_data, object_data, body.get('totpCode'))
+            if totp_error:
+                return totp_error
+        if is_resend_throttled('recipient', token):
+            return cors_response(429, {'error': 'Please wait a minute before sending another email.'})
+
+        recipient = recipient_email(object_data)
+        matches = hmac.compare_digest(normalize_email(email.strip()), recipient)
+        request_id = secrets.token_urlsafe(24)
+        code = f'{secrets.randbelow(10 ** 6):06d}'
+        expires = time.time() + APPROVAL_WINDOW_SECONDS
+        put_auth_record('recipient', request_id, {'token': token, 'code': code, 'expires': expires, 'real': matches})
+
+        if matches:
+            access_secret = generate_object_secret(token, object_data['ownerEmail'], object_data.get('createdAt', 0))
+            link = f"{get_base_url()}/app/access/{token}#secret={access_secret}&rv={request_id}&rsig={recipient_signature(request_id)}"
+            name = object_data['name']
+            text = (f'Someone opened the Trufo secret "{name}" shared with you.\n\n'
+                    f'Your code: {code}\n\nOr open it directly: {link}\n\n'
+                    f'The code and link work once and expire in 15 minutes. If this wasn\'t you, ignore this email.')
+            html_body = f"""
+        <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+            <h2 style="color: #667eea;">Verify to open a secret</h2>
+            <p>Someone opened the Trufo secret <strong>{html.escape(name)}</strong> shared with you.</p>
+            <p style="font-size: 28px; font-weight: bold; letter-spacing: 6px; text-align: center;">{code}</p>
+            <div style="text-align: center; margin: 30px 0;">
+                <a href="{html.escape(link)}" style="background: #667eea; color: white; text-decoration: none;
+                   padding: 15px 30px; border-radius: 8px; display: inline-block; font-weight: bold;">Open secret</a>
+            </div>
+            <p><small>The code and link work once and expire in 15 minutes. If this wasn't you, ignore this email.</small></p>
+        </div>
+        """
+            send_email(recipient, f'Trufo: verify to open "{name}"', text, html_body, email_type='recipient_verification')
+
+        return cors_response(202, {'requestId': request_id, 'expires': expires, 'message': RECIPIENT_SENT_MESSAGE})
+
+    except s3_client.exceptions.NoSuchKey:
+        return cors_response(404, {'error': 'Object not found or invalid token'})
+    except Exception as e:
+        print(f"Failed to create recipient verification: {e}")
+        return cors_response(500, {'error': 'Failed to send verification email'})
+
+def verify_recipient(token: str, object_data: Dict[str, Any], params: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """None once a verification request for this token is proven (code or emailed link) and claimed, else an error response."""
+    if totp_locked_out(token):
+        return cors_response(429, {'error': 'Too many invalid codes. Try again later.', 'requiresRecipient': True})
+    request_id = params.get('recipientRequestId')
+    code = params.get('recipientCode')
+    sig = params.get('recipientSig')
+    record = get_auth_record('recipient', request_id) if isinstance(request_id, str) and (code or sig) else None
+    if not record or record['token'] != token or time.time() > record['expires']:
+        return recipient_challenge(object_data)
+    if code:
+        if not hmac.compare_digest(str(code), record['code']):
+            record_totp_failure(token)
+            return cors_response(403, {'error': 'Invalid code', 'requiresRecipient': True})
+    elif not record['real'] or not hmac.compare_digest(str(sig), recipient_signature(request_id)):
+        return recipient_challenge(object_data, 'Invalid verification link')
+    if not claim_once(f'recipient-{request_id}'):
+        return recipient_challenge(object_data)
+    delete_auth_record('recipient', request_id)
+    return None
 
 def _load_signed_request(request_id: str, sig: Any):
     if not isinstance(sig, str) or not hmac.compare_digest(sig, approval_signature(request_id)):
@@ -1413,6 +1511,11 @@ def get_object(query_params: Dict[str, Any]) -> Dict[str, Any]:
             if not claim_once(f'approval-{request_id}'):
                 return cors_response(403, {'error': 'Owner approval required', 'requiresApproval': True})
             delete_auth_record('approval', request_id)
+
+        elif flags['recipient']:
+            recipient_error = verify_recipient(token, object_data, query_params)
+            if recipient_error:
+                return recipient_error
 
         elif flags['totp']:
             if totp_locked_out(token):
