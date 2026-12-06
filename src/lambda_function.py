@@ -1281,10 +1281,14 @@ def create_access_request(body: Dict[str, Any], source_ip: Optional[str]) -> Dic
         flags = security_flags(object_data)
         if not flags['approval']:
             return cors_response(400, {'error': 'This secret does not require approval'})
-        if flags['totp']:
-            totp_error = check_totp_gate(token, token_data, object_data, body.get('totpCode'))
-            if totp_error:
-                return totp_error
+        if flags['recipient']:
+            gate_error = verify_recipient(token, object_data, body)
+        elif flags['totp']:
+            gate_error = check_totp_gate(token, token_data, object_data, body.get('totpCode'))
+        else:
+            gate_error = None
+        if gate_error:
+            return gate_error
 
         pending = get_auth_record('approval-pending', token)
         if pending and time.time() < pending['expires']:
@@ -1501,8 +1505,11 @@ def get_object(query_params: Dict[str, Any]) -> Dict[str, Any]:
             request_id = query_params.get('requestId')
             approval = get_auth_record('approval', request_id) if request_id else None
             if not approval or approval['token'] != token or time.time() > approval['expires']:
-                return cors_response(403, {'error': 'Owner approval required', 'requiresApproval': True,
-                                           'requiresTOTP': flags['totp']})
+                challenge = {'error': 'Owner approval required', 'requiresApproval': True,
+                             'requiresTOTP': flags['totp'], 'requiresRecipient': flags['recipient']}
+                if flags['recipient']:
+                    challenge['recipientHint'] = mask_email(recipient_email(object_data))
+                return cors_response(403, challenge)
             if approval['status'] == 'pending':
                 return cors_response(202, {'status': 'pending', 'expires': approval['expires']})
             if approval['status'] == 'denied':
@@ -1560,9 +1567,10 @@ def get_object(query_params: Dict[str, Any]) -> Dict[str, Any]:
 
         if notify_owner:
             note = ' It was a one-time secret and has now been deleted.' if one_time else ''
+            by = ' by the verified recipient' if flags['recipient'] else ''
             try:
                 send_email(object_data['ownerEmail'], 'Trufo Access Alert',
-                           f'Your secret "{object_data["name"]}" was accessed at {datetime.now().strftime("%Y-%m-%d %H:%M:%S")} UTC.{note}',
+                           f'Your secret "{object_data["name"]}" was accessed{by} at {datetime.now().strftime("%Y-%m-%d %H:%M:%S")} UTC.{note}',
                            email_type='access_alert')
             except Exception as e:
                 print(f"Failed to send notification email: {e}")

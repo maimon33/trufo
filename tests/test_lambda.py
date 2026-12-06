@@ -554,3 +554,27 @@ def test_recipient_with_totp_needs_code_before_email(lf):
 
 def test_recipient_raw_access_is_refused(lf):
     assert access(lf, recipient_secret(lf)['object'], raw='true')[0]['statusCode'] == 403
+
+
+def test_recipient_and_approval_together(lf):
+    obj = recipient_secret(lf, requireApproval=True)['object']
+    response, data = access(lf, obj)
+    assert data['requiresApproval'] and data['requiresRecipient']
+    base = {'token': obj['token'], 'secret': obj['accessSecret']}
+    assert call(lf, 'POST', '/api/access-requests', base)[0]['statusCode'] == 403
+    _, ver, code, _ = send_verification(lf, obj, 'r@example.com')
+    lf.ses_client.send_email.reset_mock()
+    response, req = call(lf, 'POST', '/api/access-requests', {**base, 'recipientRequestId': ver['requestId'], 'recipientCode': code})
+    assert response['statusCode'] == 201
+    assert lf.ses_client.send_email.call_args.kwargs['Destination']['ToAddresses'] == ['o@example.com']
+    sig = lf.ses_client.send_email.call_args.kwargs['Message']['Body']['Text']['Data'].split('?sig=')[1].split()[0]
+    call(lf, 'POST', f"/api/access-requests/{req['requestId']}/decision", {'sig': sig, 'decision': 'approve'})
+    assert access(lf, obj, requestId=req['requestId'])[1]['content'] == 's3cret'
+
+
+def test_notify_mentions_verified_recipient(lf):
+    _, created = create(lf, 'o@example.com', recipientEmail='r@example.com', notifyOnView=True)
+    obj = created['object']
+    _, data, code, _ = send_verification(lf, obj, 'r@example.com')
+    access(lf, obj, recipientRequestId=data['requestId'], recipientCode=code)
+    assert 'verified recipient' in lf.ses_client.send_email.call_args.kwargs['Message']['Body']['Text']['Data']
