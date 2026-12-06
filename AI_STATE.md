@@ -36,6 +36,10 @@
 
 ## Session Log
 
+### 2026-12-07 — Self-destruct after failed attempts (branch `feat/self-destruct`, stacked on `feat/recipient-verification` / PR #20)
+- Per-secret `maxFailedAttempts` (see CLAUDE.md auth model); lifetime count via `fails/{token}/` markers; list-secrets returns `max_failed_attempts` / `failed_attempts`; report knows `self_destruct` emails.
+- PWA: TOTP, approval, recipient email and self-destruct moved into a collapsed "Advanced security" section (`SecurityOptions`); manage page shows "k of N failed attempts".
+
 ### 2026-12-07 — Recipient email verification (branch `feat/recipient-verification`)
 - New optional per-secret `recipientEmail` (see CLAUDE.md auth model); spec/plan in `docs/superpowers/specs|plans/`. Every view needs a code or link emailed to that address; the viewer must type the full address first and the reply never reveals a mismatch.
 - `check_totp_gate()` extracted from `create_access_request` and reused by the new endpoint. `reports.py` knows the `recipient` label and `recipient_verification` email type.
