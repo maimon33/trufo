@@ -59,6 +59,7 @@ export const api = {
     ownerName: string
     session: string
     oneTimeAccess: boolean
+    recipientEmail?: string
   }) =>
     request<{
       success: boolean

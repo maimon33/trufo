@@ -13,6 +13,7 @@ export interface Secret {
   notify_on_view: boolean
   require_totp: boolean
   require_approval: boolean
+  recipient_email?: string | null
   ttl: number         // unix ms
   preview: string
   created: number     // unix ms
@@ -32,6 +33,7 @@ export interface CreateResult {
   notifyOnView: boolean
   requireTotp: boolean
   requireApproval: boolean
+  recipientHint?: string | null
   oneTimeAccess: boolean
   ttl: number
   createdAt: number
@@ -64,4 +66,5 @@ export interface SecretUpdate {
   notifyOnView?: boolean
   requireTotp?: boolean
   requireApproval?: boolean
+  recipientEmail?: string
 }

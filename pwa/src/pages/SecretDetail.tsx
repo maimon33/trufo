@@ -26,6 +26,7 @@ export default function SecretDetail() {
   const [ttlHours, setTtlHours] = useState(0)
   const [oneTime, setOneTime] = useState(false)
   const [security, setSecurity] = useState<SecurityFlags>({ notifyOnView: false, requireTotp: false, requireApproval: false })
+  const [recipient, setRecipient] = useState('')
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [codes, setCodes] = useState<string[] | null>(null)
@@ -40,7 +41,7 @@ export default function SecretDetail() {
       const found = listed.secrets.find(item => item.token === token)
       if (!found) { setError('Secret not found or has expired'); return }
       setSecret(found)
-      setName(found.name); setOneTime(found.one_time); setSecurity({ notifyOnView: found.notify_on_view, requireTotp: found.require_totp, requireApproval: found.require_approval }); setTtlHours(0)
+      setName(found.name); setOneTime(found.one_time); setSecurity({ notifyOnView: found.notify_on_view, requireTotp: found.require_totp, requireApproval: found.require_approval }); setRecipient(found.recipient_email ?? ''); setTtlHours(0)
       const result = await api.getObjectContent(auth.email, auth.session, found.s3_key)
       setContent(result.content)
     } catch (err) {
@@ -66,6 +67,7 @@ export default function SecretDetail() {
     if (security.notifyOnView !== secret.notify_on_view) fields.notifyOnView = security.notifyOnView
     if (security.requireTotp !== secret.require_totp) fields.requireTotp = security.requireTotp
     if (security.requireApproval !== secret.require_approval) fields.requireApproval = security.requireApproval
+    if (recipient.trim() !== (secret.recipient_email ?? '')) fields.recipientEmail = recipient.trim()
     try {
       const res = await api.updateObject(auth.email, auth.session, secret.s3_key, fields)
       setCodes(res.security?.recoveryCodes ?? null)
@@ -112,7 +114,7 @@ export default function SecretDetail() {
         </div>
         <SecurityOptions value={security} onChange={setSecurity} hints={{
           requireTotp: security.requireTotp === secret.require_totp ? undefined : secret.require_totp ? 'The current authenticator key will stop working' : 'A new authenticator key is created on save',
-        }} />
+        }} recipient={recipient} onRecipientChange={setRecipient} />
         <button className="btn btn-primary" style={{ marginTop: '0.75rem' }} onClick={save} disabled={saving || !name.trim() || (secret.type === 'string' && !(content as string).trim())}>{saving ? 'Saving…' : 'Save changes'}</button>
       </div>
       {secret.require_totp && secret.totp_secret && secret.totp_qr && <div className="card">
