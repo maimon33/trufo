@@ -27,6 +27,7 @@ export default function SecretDetail() {
   const [oneTime, setOneTime] = useState(false)
   const [security, setSecurity] = useState<SecurityFlags>({ notifyOnView: false, requireTotp: false, requireApproval: false })
   const [recipient, setRecipient] = useState('')
+  const [maxFailed, setMaxFailed] = useState(0)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [codes, setCodes] = useState<string[] | null>(null)
@@ -41,7 +42,7 @@ export default function SecretDetail() {
       const found = listed.secrets.find(item => item.token === token)
       if (!found) { setError('Secret not found or has expired'); return }
       setSecret(found)
-      setName(found.name); setOneTime(found.one_time); setSecurity({ notifyOnView: found.notify_on_view, requireTotp: found.require_totp, requireApproval: found.require_approval }); setRecipient(found.recipient_email ?? ''); setTtlHours(0)
+      setName(found.name); setOneTime(found.one_time); setSecurity({ notifyOnView: found.notify_on_view, requireTotp: found.require_totp, requireApproval: found.require_approval }); setRecipient(found.recipient_email ?? ''); setMaxFailed(found.max_failed_attempts ?? 0); setTtlHours(0)
       const result = await api.getObjectContent(auth.email, auth.session, found.s3_key)
       setContent(result.content)
     } catch (err) {
@@ -68,6 +69,7 @@ export default function SecretDetail() {
     if (security.requireTotp !== secret.require_totp) fields.requireTotp = security.requireTotp
     if (security.requireApproval !== secret.require_approval) fields.requireApproval = security.requireApproval
     if (recipient.trim() !== (secret.recipient_email ?? '')) fields.recipientEmail = recipient.trim()
+    if (maxFailed !== (secret.max_failed_attempts ?? 0)) fields.maxFailedAttempts = maxFailed
     try {
       const res = await api.updateObject(auth.email, auth.session, secret.s3_key, fields)
       setCodes(res.security?.recoveryCodes ?? null)
@@ -114,7 +116,7 @@ export default function SecretDetail() {
         </div>
         <SecurityOptions value={security} onChange={setSecurity} hints={{
           requireTotp: security.requireTotp === secret.require_totp ? undefined : secret.require_totp ? 'The current authenticator key will stop working' : 'A new authenticator key is created on save',
-        }} recipient={recipient} onRecipientChange={setRecipient} />
+        }} recipient={recipient} onRecipientChange={setRecipient} maxFailed={maxFailed} onMaxFailedChange={setMaxFailed} />
         <button className="btn btn-primary" style={{ marginTop: '0.75rem' }} onClick={save} disabled={saving || !name.trim() || (secret.type === 'string' && !(content as string).trim())}>{saving ? 'Saving…' : 'Save changes'}</button>
       </div>
       {secret.require_totp && secret.totp_secret && secret.totp_qr && <div className="card">
@@ -123,7 +125,7 @@ export default function SecretDetail() {
         <button className="btn btn-secondary" style={{ marginTop: '0.75rem' }} onClick={regenerate}>Regenerate backup codes</button>
         {codes && <div className="alert alert-info" style={{ marginTop: '0.75rem', marginBottom: 0, whiteSpace: 'pre-line' }}><strong>Save these backup codes now.</strong><br />{codes.join('\n')}</div>}
       </div>}
-      <div className="card"><div className="form-label">Access</div><div>{secret.access_count} views · expires {new Date(secret.ttl).toLocaleString()}</div></div>
+      <div className="card"><div className="form-label">Access</div><div>{secret.access_count} views · expires {new Date(secret.ttl).toLocaleString()}{secret.max_failed_attempts ? ` · ${secret.failed_attempts ?? 0} of ${secret.max_failed_attempts} failed attempts` : ''}</div></div>
     </>}
   </Layout>
 }

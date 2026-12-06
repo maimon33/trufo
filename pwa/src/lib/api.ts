@@ -69,6 +69,7 @@ export const api = {
     session: string
     oneTimeAccess: boolean
     recipientEmail?: string
+    maxFailedAttempts?: number
   }) =>
     request<{
       success: boolean
