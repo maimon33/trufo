@@ -50,6 +50,12 @@ export interface AccessResult {
   warning?: string
 }
 
+export interface RecipientProof {
+  requestId: string
+  code?: string
+  sig?: string
+}
+
 export interface AccessRequest {
   name: string
   status: 'pending' | 'approved' | 'denied'

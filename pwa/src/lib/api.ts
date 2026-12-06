@@ -1,4 +1,4 @@
-import type { Secret, CreateResult, AccessResult, AccessRequest, SecretUpdate, SecurityFlags } from '../types'
+import type { Secret, CreateResult, AccessResult, AccessRequest, SecretUpdate, SecurityFlags, RecipientProof } from '../types'
 
 const API_BASE = import.meta.env.VITE_API_URL || ''
 
@@ -16,6 +16,15 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const data = await res.json()
   if (!res.ok) throw new ApiError(data.error || `HTTP ${res.status}`, data)
   return data as T
+}
+
+function recipientParams(proof?: RecipientProof): Record<string, string> {
+  if (!proof) return {}
+  return {
+    recipientRequestId: proof.requestId,
+    ...(proof.code && { recipientCode: proof.code }),
+    ...(proof.sig && { recipientSig: proof.sig }),
+  }
 }
 
 export const api = {
@@ -71,18 +80,24 @@ export const api = {
       body: JSON.stringify(data),
     }),
 
-  accessObject: (token: string, secret?: string, totpCode?: string, requestId?: string) => {
-    const params = new URLSearchParams({ token })
+  accessObject: (token: string, secret?: string, totpCode?: string, requestId?: string, recipient?: RecipientProof) => {
+    const params = new URLSearchParams({ token, ...recipientParams(recipient) })
     if (secret) params.set('secret', secret)
     if (totpCode) params.set('totpCode', totpCode)
     if (requestId) params.set('requestId', requestId)
     return request<AccessResult>(`/api/objects?${params}`)
   },
 
-  requestAccess: (token: string, secret: string, totpCode?: string) =>
+  requestAccess: (token: string, secret: string, totpCode?: string, recipient?: RecipientProof) =>
     request<{ requestId: string; expires: number }>('/api/access-requests', {
       method: 'POST',
-      body: JSON.stringify({ token, secret, totpCode }),
+      body: JSON.stringify({ token, secret, totpCode, ...recipientParams(recipient) }),
+    }),
+
+  sendRecipientVerification: (token: string, secret: string, email: string, totpCode?: string) =>
+    request<{ requestId: string; expires: number; message: string }>('/api/recipient-verifications', {
+      method: 'POST',
+      body: JSON.stringify({ token, secret, email, totpCode }),
     }),
 
   getAccessRequest: (requestId: string, sig: string) =>
