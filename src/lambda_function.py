@@ -588,8 +588,15 @@ def set_recipient(obj: Dict[str, Any], body: Dict[str, Any]) -> Optional[Dict[st
         return None
     if not isinstance(value, str) or not re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+', value.strip()):
         return cors_response(400, {'error': 'Invalid recipient email'})
-    obj['recipientEmail'] = encrypt_content(normalize_email(value))
+    obj['recipientEmail'] = encrypt_content(normalize_recipient(value))
     return None
+
+def normalize_recipient(email: str) -> str:
+    """Recipients are not account holders, so normalize_email's sign-up rules (no +, no disposable domains) don't apply."""
+    return email.strip().lower()
+
+def recipient_fingerprint(email: str) -> str:
+    return hashlib.sha256(email.encode()).hexdigest()
 
 def security_label(obj: Dict[str, Any]) -> str:
     return '+'.join(flag for flag, on in security_flags(obj).items() if on) or 'none'
@@ -1341,6 +1348,8 @@ def check_totp_gate(token: str, token_data: Dict[str, Any], object_data: Dict[st
                          Body=json.dumps(object_data), ContentType='application/json')
     return None
 
+RECIPIENT_CODE_ATTEMPTS = 3
+RECIPIENT_SEND_MIN_SECONDS = 1.5
 RECIPIENT_SENT_MESSAGE = "If that address is correct, we've sent it an email to open the secret."
 
 def recipient_challenge(object_data: Dict[str, Any], error: str = 'Email verification required') -> Dict[str, Any]:
@@ -1350,6 +1359,7 @@ def recipient_challenge(object_data: Dict[str, Any], error: str = 'Email verific
 
 def create_recipient_verification(body: Dict[str, Any]) -> Dict[str, Any]:
     """Viewer types the recipient address; the code and link are emailed only if it matches, and the reply never says."""
+    started = time.time()
     token = body.get('token')
     secret = body.get('secret')
     email = body.get('email')
@@ -1371,11 +1381,12 @@ def create_recipient_verification(body: Dict[str, Any]) -> Dict[str, Any]:
             return cors_response(429, {'error': 'Please wait a minute before sending another email.'})
 
         recipient = recipient_email(object_data)
-        matches = hmac.compare_digest(normalize_email(email.strip()), recipient)
+        matches = hmac.compare_digest(normalize_recipient(email).encode(), recipient.encode())
         request_id = secrets.token_urlsafe(24)
         code = f'{secrets.randbelow(10 ** 6):06d}'
         expires = time.time() + APPROVAL_WINDOW_SECONDS
-        put_auth_record('recipient', request_id, {'token': token, 'code': code, 'expires': expires, 'real': matches})
+        put_auth_record('recipient', request_id, {'token': token, 'code': code, 'expires': expires, 'real': matches,
+                                                  'recipient': recipient_fingerprint(recipient)})
 
         if matches:
             access_secret = generate_object_secret(token, object_data['ownerEmail'], object_data.get('createdAt', 0))
@@ -1396,8 +1407,13 @@ def create_recipient_verification(body: Dict[str, Any]) -> Dict[str, Any]:
             <p><small>The code and link work once and expire in 15 minutes. If this wasn't you, ignore this email.</small></p>
         </div>
         """
-            send_email(recipient, f'Trufo: verify to open "{name}"', text, html_body, email_type='recipient_verification')
+            try:
+                send_email(recipient, f'Trufo: verify to open "{name}"', text, html_body, email_type='recipient_verification')
+            except Exception as e:
+                print(f"Failed to send recipient verification email: {e}")
 
+        # A match must look exactly like a mismatch, including how long the SES call took.
+        time.sleep(max(0.0, RECIPIENT_SEND_MIN_SECONDS - (time.time() - started)))
         return cors_response(202, {'requestId': request_id, 'expires': expires, 'message': RECIPIENT_SENT_MESSAGE})
 
     except s3_client.exceptions.NoSuchKey:
@@ -1414,13 +1430,17 @@ def verify_recipient(token: str, object_data: Dict[str, Any], params: Dict[str, 
     code = params.get('recipientCode')
     sig = params.get('recipientSig')
     record = get_auth_record('recipient', request_id) if isinstance(request_id, str) and (code or sig) else None
-    if not record or record['token'] != token or time.time() > record['expires']:
-        return recipient_challenge(object_data)
+    current = recipient_email(object_data)
+    if (not record or record['token'] != token or time.time() > record['expires'] or not record['real']
+            or not current or record.get('recipient') != recipient_fingerprint(current)):
+        return recipient_challenge(object_data, 'This code has expired or was already used. Send a new email.')
     if code:
+        if not any(claim_once(f'recipient-try-{request_id}-{i}') for i in range(RECIPIENT_CODE_ATTEMPTS)):
+            return recipient_challenge(object_data, 'Too many wrong codes. Send a new email.')
         if not hmac.compare_digest(str(code), record['code']):
             record_totp_failure(token)
             return cors_response(403, {'error': 'Invalid code', 'requiresRecipient': True})
-    elif not record['real'] or not hmac.compare_digest(str(sig), recipient_signature(request_id)):
+    elif not hmac.compare_digest(str(sig), recipient_signature(request_id)):
         return recipient_challenge(object_data, 'Invalid verification link')
     if not claim_once(f'recipient-{request_id}'):
         return recipient_challenge(object_data)
