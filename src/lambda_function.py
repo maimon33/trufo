@@ -615,15 +615,36 @@ def delete_fail_markers(token: str) -> None:
     for marker in list_all(f'fails/{token}/')['Contents']:
         s3_client.delete_object(Bucket=BUCKET_NAME, Key=marker['Key'])
 
-def record_failed_attempt(token: str, object_data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def write_fail_marker(token: str) -> str:
+    key = f'fails/{token}/{secrets.token_hex(8)}.json'
+    s3_client.put_object(Bucket=BUCKET_NAME, Key=key, Body=b'{}')
+    return key
+
+def reserve_attempt(token: str, object_data: Dict[str, Any]) -> Tuple[Optional[str], Optional[Dict[str, Any]]]:
+    """Count an attempt before its code is checked, so parallel guesses can't get more than N checks.
+    Returns (marker to release if the code is right, 410 if the budget was already spent)."""
+    limit = object_data.get('maxFailedAttempts')
+    if not limit:
+        return None, None
+    marker = write_fail_marker(token)
+    if fail_count(token) > limit:
+        return marker, self_destruct(token, object_data)
+    return marker, None
+
+def record_failed_attempt(token: str, object_data: Dict[str, Any], reserved: bool = False) -> Optional[Dict[str, Any]]:
     """Count a wrong code; deletes the secret and returns 410 once its self-destruct limit is reached."""
     record_totp_failure(token)
     limit = object_data.get('maxFailedAttempts')
     if not limit:
         return None
-    s3_client.put_object(Bucket=BUCKET_NAME, Key=f'fails/{token}/{secrets.token_hex(8)}.json', Body=b'{}')
+    if not reserved:
+        write_fail_marker(token)
     if fail_count(token) < limit:
         return None
+    return self_destruct(token, object_data)
+
+def self_destruct(token: str, object_data: Dict[str, Any]) -> Dict[str, Any]:
+    limit = object_data['maxFailedAttempts']
     token_key = f"tokens/{token}.json"
     s3_key = json.loads(s3_client.get_object(Bucket=BUCKET_NAME, Key=token_key)['Body'].read())['s3_key']
     s3_client.delete_object(Bucket=BUCKET_NAME, Key=s3_key)
@@ -1386,14 +1407,19 @@ def create_access_request(body: Dict[str, Any], source_ip: Optional[str]) -> Dic
 
 def check_totp_gate(token: str, token_data: Dict[str, Any], object_data: Dict[str, Any],
                     code: Optional[str]) -> Optional[Dict[str, Any]]:
-    """TOTP check made before an email goes out; persists the object so a used backup code stays spent."""
+    """Lockout, self-destruct budget and TOTP check; persists the object so a used backup code stays spent."""
     if totp_locked_out(token):
         return cors_response(429, {'error': 'Too many invalid codes. Try again later.', 'requiresTOTP': True})
+    marker, destroyed = reserve_attempt(token, object_data) if code else (None, None)
+    if destroyed:
+        return destroyed
     totp_error = check_totp(object_data, code)
     if totp_error:
         if code:
-            return record_failed_attempt(token, object_data) or totp_error
+            return record_failed_attempt(token, object_data, reserved=bool(marker)) or totp_error
         return totp_error
+    if marker:
+        s3_client.delete_object(Bucket=BUCKET_NAME, Key=marker)
     s3_client.put_object(Bucket=BUCKET_NAME, Key=token_data['s3_key'],
                          Body=json.dumps(object_data), ContentType='application/json')
     return None
@@ -1595,12 +1621,8 @@ def get_object(query_params: Dict[str, Any]) -> Dict[str, Any]:
                 return recipient_error
 
         elif flags['totp']:
-            if totp_locked_out(token):
-                return cors_response(429, {'error': 'Too many invalid codes. Try again later.', 'requiresTOTP': True})
-            totp_error = check_totp(object_data, totp_code)
+            totp_error = check_totp_gate(token, token_data, object_data, totp_code)
             if totp_error:
-                if totp_code:
-                    return record_failed_attempt(token, object_data) or totp_error
                 return totp_error
 
         if one_time and not claim_once(f'one-time-{token}'):

@@ -707,3 +707,19 @@ def test_delete_paths_remove_fail_markers(lf):
     key = owned_key(lf, 'o@example.com', obj['token'])['s3_key']
     call(lf, 'POST', '/api/delete-object', {'email': 'o@example.com', 'session': lf.generate_owner_session('o@example.com'), 's3Key': key, 'objectId': 'x'})
     assert lf.fail_count(obj['token']) == 0
+
+
+def test_self_destruct_reserves_attempt_before_checking_code(lf):
+    created = totp_secret(lf, 3)
+    obj = created['object']
+    for i in range(3):  # wrong guesses from a parallel burst, already recorded
+        lf.s3_client.put_object(Bucket='trufo-test', Key=f"fails/{obj['token']}/burst{i}.json", Body=b'{}')
+    response, _ = access(lf, obj, totpCode=created['security']['recoveryCodes'][0])
+    assert response['statusCode'] == 410
+    assert access(lf, obj)[0]['statusCode'] == 404
+
+
+def test_self_destruct_correct_code_releases_its_reservation(lf):
+    created = totp_secret(lf, 3)
+    access(lf, created['object'], totpCode=created['security']['recoveryCodes'][0])
+    assert lf.fail_count(created['object']['token']) == 0
