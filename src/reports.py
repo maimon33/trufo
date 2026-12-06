@@ -29,11 +29,11 @@ LAMBDA_MEMORY_MB = 512
 
 # Dimension/label values the Lambda actually emits (keep in step with lambda_function.py).
 OBJECT_TYPES = ['string', 'boolean', 'toggle']
-_SECURITY_FLAGS = ['notify', 'totp', 'approval']
+_SECURITY_FLAGS = ['notify', 'totp', 'approval', 'recipient']
 SECURITY_LABELS = ['none'] + ['+'.join(combo)
                               for n in range(1, len(_SECURITY_FLAGS) + 1)
                               for combo in combinations(_SECURITY_FLAGS, n)]
-EMAIL_TYPES = ['verification', 'access_alert', 'magic_link', 'approval_request']
+EMAIL_TYPES = ['verification', 'access_alert', 'magic_link', 'approval_request', 'recipient_verification']
 
 def daily_report_handler(event, context):
     """Generate and send daily usage report"""

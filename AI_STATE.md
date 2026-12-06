@@ -36,6 +36,12 @@
 
 ## Session Log
 
+### 2026-12-07 — Recipient email verification (branch `feat/recipient-verification`)
+- New optional per-secret `recipientEmail` (see CLAUDE.md auth model); spec/plan in `docs/superpowers/specs|plans/`. Every view needs a code or link emailed to that address; the viewer must type the full address first and the reply never reveals a mismatch.
+- `check_totp_gate()` extracted from `create_access_request` and reused by the new endpoint. `reports.py` knows the `recipient` label and `recipient_verification` email type.
+- PWA: "Verify their email" in `SecurityOptions`; `components/RecipientVerify.tsx` on the Access page; email link proof (`rv`/`rsig`) is stripped from the URL after load.
+- Agreed next (separate small designs): one-time view window (seconds/minutes, browser wipes value), status endpoint + adaptive polling so revoked/expired secrets vanish from open pages, passphrase flag.
+
 ### 2026-12-04 — Docs split; MED/LOW pentest fixes live; CSP nonce
 - README cut to an index; deployment, API, operations, SES and `docs/security/` (one file per topic) under `docs/`. Security docs list controls only, never open findings (repo is public).
 - Merged #12–#15 (security headers, `/api/info` removed, share secret in URL fragment, stage throttle 50 rps + 50 reserved concurrency, deploy `concurrency` guard). The guard works: superseded runs are cancelled, the latest deploys all of `main`.
