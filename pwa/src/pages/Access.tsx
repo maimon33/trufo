@@ -1,7 +1,8 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useParams, useSearchParams, Link } from 'react-router-dom'
 import { api, ApiError } from '../lib/api'
-import type { AccessResult } from '../types'
+import type { AccessResult, RecipientProof } from '../types'
+import RecipientVerify from '../components/RecipientVerify'
 
 const CODE_PATTERN = /^(\d{6}|[A-Z0-9]{4}-?[A-Z0-9]{4})$/
 
@@ -30,7 +31,8 @@ export default function Access() {
   const [searchParams] = useSearchParams()
   // Prefer the secret from the URL fragment (never sent to the server, logs or Referer);
   // fall back to the query string for links shared before the fragment change.
-  const hashSecret = new URLSearchParams(window.location.hash.replace(/^#/, '')).get('secret') || undefined
+  const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''))
+  const hashSecret = hashParams.get('secret') || undefined
   const secret = hashSecret || searchParams.get('secret') || undefined
 
   const [result, setResult] = useState<AccessResult | null>(null)
@@ -41,25 +43,73 @@ export default function Access() {
   const [copied, setCopied] = useState(false)
   const [approval, setApproval] = useState<'none' | 'ask' | 'pending' | 'denied'>('none')
   const [notice, setNotice] = useState('')
+  const [recipientHint, setRecipientHint] = useState<string | null>(null)
+  const [recipientRequestId, setRecipientRequestId] = useState('')
+  const [approvalNext, setApprovalNext] = useState(false)
   const requestKey = `trufo-approval-${token}`
+  // The "Open secret" button in the verification email carries a one-use proof in the fragment.
+  const linkProof = useRef<RecipientProof | null>(
+    hashParams.get('rv') && hashParams.get('rsig') ? { requestId: hashParams.get('rv')!, sig: hashParams.get('rsig')! } : null
+  )
+  if (linkProof.current && hashSecret) {
+    window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#secret=${encodeURIComponent(hashSecret)}`)
+  }
 
-  const load = async (totp?: string, quiet = false) => {
+  const submitProof = async (proof: RecipientProof, withApproval: boolean) => {
+    if (!withApproval) return load(undefined, true, proof)
+    if (!token || !secret) return
+    setError('')
+    try {
+      const res = await api.requestAccess(token, secret, undefined, proof)
+      localStorage.setItem(requestKey, res.requestId)
+      setRecipientHint(null)
+      setApproval('pending')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not send the request')
+    }
+  }
+
+  const sendVerification = async (email: string, totp?: string) => {
+    if (!token || !secret) return null
+    setError('')
+    try {
+      const res = await api.sendRecipientVerification(token, secret, email, totp)
+      setRecipientRequestId(res.requestId)
+      return res.message
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not send the email')
+      return null
+    }
+  }
+
+  const load = async (totp?: string, quiet = false, recipient?: RecipientProof) => {
     if (!token) return
     if (!quiet) setLoading(true)
     setError('')
     try {
-      const res = await api.accessObject(token, secret, totp, localStorage.getItem(requestKey) || undefined)
+      const res = await api.accessObject(token, secret, totp, localStorage.getItem(requestKey) || undefined, recipient)
       if (res.status === 'pending') {
         setApproval('pending')
         return
       }
       localStorage.removeItem(requestKey)
       setApproval('none')
+      setRecipientHint(null)
       setResult(res)
       setNeedsTotp(false)
     } catch (err) {
       const data = err instanceof ApiError ? err.data : {}
-      if (data.requiresApproval) {
+      if (data.requiresRecipient) {
+        localStorage.removeItem(requestKey)
+        setApproval('none')
+        setNeedsTotp(!!data.requiresTOTP)
+        setApprovalNext(!!data.requiresApproval)
+        setRecipientHint(prev => (data.recipientHint as string) || prev)
+        const proof = linkProof.current
+        linkProof.current = null
+        if (proof && data.requiresApproval) submitProof(proof, true)
+        else if (recipient) setError(err instanceof Error ? err.message : 'Verification failed')
+      } else if (data.requiresApproval) {
         localStorage.removeItem(requestKey)
         setNeedsTotp(!!data.requiresTOTP)
         setApproval(prev => {
@@ -80,7 +130,7 @@ export default function Access() {
     }
   }
 
-  useEffect(() => { load() }, [token]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { load(undefined, false, linkProof.current ?? undefined) }, [token]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (approval !== 'pending') return
@@ -132,8 +182,18 @@ export default function Access() {
           </div>
         )}
 
-        {error && !loading && (
+        {error && !loading && !recipientHint && (
           <div className="alert alert-error">{error}</div>
+        )}
+
+        {recipientHint && approval === 'none' && !result && !loading && (
+          <RecipientVerify
+            hint={recipientHint}
+            needsTotp={needsTotp}
+            onSend={sendVerification}
+            onCode={code => submitProof({ requestId: recipientRequestId, code }, approvalNext)}
+            error={error}
+          />
         )}
 
         {approval === 'ask' && !loading && (
@@ -163,7 +223,7 @@ export default function Access() {
           <div className="alert alert-error">The owner declined this request.</div>
         )}
 
-        {needsTotp && approval === 'none' && !loading && (
+        {needsTotp && approval === 'none' && !recipientHint && !loading && (
           <form onSubmit={e => { e.preventDefault(); load(totpCode) }}>
             <p style={{ fontSize: '0.88rem', color: 'var(--text-muted)', marginBottom: '1rem', textAlign: 'center' }}>
               This secret requires TOTP verification.

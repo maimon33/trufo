@@ -27,4 +27,5 @@ def lf():
         module = importlib.reload(lambda_function)
         module.ses_client = MagicMock()
         module.cloudwatch_client = MagicMock()
+        module.RECIPIENT_SEND_MIN_SECONDS = 0
         yield module

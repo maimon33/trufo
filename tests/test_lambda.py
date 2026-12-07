@@ -425,3 +425,211 @@ def test_update_rejects_other_owner(lf):
     _, created = create(lf, 'a@example.com')
     key = owned_key(lf, 'a@example.com', created['object']['token'])['s3_key']
     assert update(lf, 'b@example.com', key, content='x')[0]['statusCode'] == 403
+
+
+def test_mask_email(lf):
+    assert lf.mask_email('john.doe@example.com') == 'j***@e***.com'
+    assert lf.mask_email('a@b.co.uk') == 'a***@b***.uk'
+
+
+def test_create_with_recipient_stores_encrypted_and_lists_it(lf):
+    _, created = create(lf, 'o@example.com', recipientEmail=' Bob@Example.com ')
+    assert created['object']['recipientHint'] == 'b***@e***.com'
+    raw = lf.s3_client.get_object(Bucket='trufo-test', Key=owned_key(lf, 'o@example.com', created['object']['token'])['s3_key'])['Body'].read().decode()
+    assert 'bob@example.com' not in raw
+    _, listed = call(lf, 'POST', '/api/list-secrets', {'email': 'o@example.com', 'session': lf.generate_owner_session('o@example.com')})
+    assert listed['secrets'][0]['recipient_email'] == 'bob@example.com'
+
+
+@pytest.mark.parametrize('bad', ['nope', 'a@b', 123])
+def test_invalid_recipient_rejected(lf, bad):
+    assert create(lf, 'o@example.com', recipientEmail=bad)[0]['statusCode'] == 400
+
+
+def test_update_sets_changes_and_clears_recipient(lf):
+    _, created = create(lf, 'o@example.com')
+    key = owned_key(lf, 'o@example.com', created['object']['token'])['s3_key']
+    update(lf, 'o@example.com', key, recipientEmail='r@example.com')
+    assert access(lf, created['object'])[1]['requiresRecipient']
+    update(lf, 'o@example.com', key, recipientEmail='')
+    assert access(lf, created['object'])[0]['statusCode'] == 200
+
+
+def send_verification(lf, obj, email, **extra):
+    lf.ses_client.send_email.reset_mock()
+    response, data = call(lf, 'POST', '/api/recipient-verifications',
+                          {'token': obj['token'], 'secret': obj['accessSecret'], 'email': email, **extra})
+    sent = lf.ses_client.send_email.call_args
+    text = sent.kwargs['Message']['Body']['Text']['Data'] if sent else ''
+    code = text.split('Your code: ')[1][:6] if text else None
+    rsig = text.split('rsig=')[1].split()[0] if text else None
+    return response, data, code, rsig
+
+
+def recipient_secret(lf, **extra):
+    _, created = create(lf, 'o@example.com', recipientEmail='r@example.com', notifyOnView=False, content='s3cret', **extra)
+    return created
+
+
+def other_code(code):
+    return '000000' if code != '000000' else '111111'
+
+
+def test_recipient_access_requires_verification(lf):
+    response, data = access(lf, recipient_secret(lf)['object'])
+    assert response['statusCode'] == 403 and data['requiresRecipient'] and data['recipientHint'] == 'r***@e***.com'
+
+
+def test_recipient_code_unlocks_one_view(lf):
+    obj = recipient_secret(lf)['object']
+    response, data, code, _ = send_verification(lf, obj, 'r@example.com')
+    assert response['statusCode'] == 202
+    assert lf.ses_client.send_email.call_args.kwargs['Destination']['ToAddresses'] == ['r@example.com']
+    assert 's3cret' not in str(lf.ses_client.send_email.call_args)
+    assert access(lf, obj, recipientRequestId=data['requestId'], recipientCode=other_code(code))[0]['statusCode'] == 403
+    response, result = access(lf, obj, recipientRequestId=data['requestId'], recipientCode=code)
+    assert response['statusCode'] == 200 and result['content'] == 's3cret'
+    assert access(lf, obj, recipientRequestId=data['requestId'], recipientCode=code)[0]['statusCode'] == 403
+
+
+def test_recipient_wrong_address_sends_nothing_same_response(lf, monkeypatch):
+    monkeypatch.setattr(lf, 'RESEND_INTERVAL_SECONDS', 0)
+    obj = recipient_secret(lf)['object']
+    wrong, wrong_data, _, _ = send_verification(lf, obj, 'x@example.com')
+    lf.ses_client.send_email.assert_not_called()
+    right, right_data, _, _ = send_verification(lf, obj, 'r@example.com')
+    assert wrong['statusCode'] == right['statusCode'] == 202
+    assert wrong_data.keys() == right_data.keys() and wrong_data['message'] == right_data['message']
+
+
+def test_recipient_address_match_is_normalized(lf):
+    obj = recipient_secret(lf)['object']
+    send_verification(lf, obj, '  R@Example.COM ')
+    lf.ses_client.send_email.assert_called_once()
+
+
+def test_recipient_link_sig_unlocks(lf):
+    obj = recipient_secret(lf)['object']
+    _, data, _, rsig = send_verification(lf, obj, 'r@example.com')
+    assert access(lf, obj, recipientRequestId=data['requestId'], recipientSig='forged')[0]['statusCode'] == 403
+    assert access(lf, obj, recipientRequestId=data['requestId'], recipientSig=rsig)[1]['content'] == 's3cret'
+
+
+def test_recipient_code_and_link_share_one_claim(lf):
+    obj = recipient_secret(lf)['object']
+    _, data, code, rsig = send_verification(lf, obj, 'r@example.com')
+    assert access(lf, obj, recipientRequestId=data['requestId'], recipientSig=rsig)[0]['statusCode'] == 200
+    assert access(lf, obj, recipientRequestId=data['requestId'], recipientCode=code)[0]['statusCode'] == 403
+
+
+def test_recipient_request_bound_to_token(lf, monkeypatch):
+    monkeypatch.setattr(lf, 'RESEND_INTERVAL_SECONDS', 0)
+    a, b = recipient_secret(lf)['object'], recipient_secret(lf)['object']
+    _, data, code, _ = send_verification(lf, a, 'r@example.com')
+    assert access(lf, b, recipientRequestId=data['requestId'], recipientCode=code)[0]['statusCode'] == 403
+
+
+def test_recipient_send_is_throttled_even_for_wrong_address(lf):
+    obj = recipient_secret(lf)['object']
+    send_verification(lf, obj, 'x@example.com')
+    assert send_verification(lf, obj, 'r@example.com')[0]['statusCode'] == 429
+
+
+def test_recipient_wrong_codes_lock_out(lf, monkeypatch):
+    monkeypatch.setattr(lf, 'RESEND_INTERVAL_SECONDS', 0)
+    obj = recipient_secret(lf)['object']
+    for _ in range(lf.MAX_TOTP_ATTEMPTS):
+        _, data, code, _ = send_verification(lf, obj, 'r@example.com')
+        access(lf, obj, recipientRequestId=data['requestId'], recipientCode=other_code(code))
+    _, data, code, _ = send_verification(lf, obj, 'r@example.com')
+    assert access(lf, obj, recipientRequestId=data['requestId'], recipientCode=code)[0]['statusCode'] == 429
+
+
+def test_recipient_with_totp_needs_code_before_email(lf):
+    created = recipient_secret(lf, requireTotp=True)
+    obj = created['object']
+    assert send_verification(lf, obj, 'r@example.com')[0]['statusCode'] == 403
+    lf.ses_client.send_email.assert_not_called()
+    _, data, code, _ = send_verification(lf, obj, 'r@example.com', totpCode=created['security']['recoveryCodes'][0])
+    assert access(lf, obj, recipientRequestId=data['requestId'], recipientCode=code)[1]['content'] == 's3cret'
+
+
+def test_recipient_raw_access_is_refused(lf):
+    assert access(lf, recipient_secret(lf)['object'], raw='true')[0]['statusCode'] == 403
+
+
+def test_recipient_and_approval_together(lf):
+    obj = recipient_secret(lf, requireApproval=True)['object']
+    response, data = access(lf, obj)
+    assert data['requiresApproval'] and data['requiresRecipient']
+    base = {'token': obj['token'], 'secret': obj['accessSecret']}
+    assert call(lf, 'POST', '/api/access-requests', base)[0]['statusCode'] == 403
+    _, ver, code, _ = send_verification(lf, obj, 'r@example.com')
+    lf.ses_client.send_email.reset_mock()
+    response, req = call(lf, 'POST', '/api/access-requests', {**base, 'recipientRequestId': ver['requestId'], 'recipientCode': code})
+    assert response['statusCode'] == 201
+    assert lf.ses_client.send_email.call_args.kwargs['Destination']['ToAddresses'] == ['o@example.com']
+    sig = lf.ses_client.send_email.call_args.kwargs['Message']['Body']['Text']['Data'].split('?sig=')[1].split()[0]
+    call(lf, 'POST', f"/api/access-requests/{req['requestId']}/decision", {'sig': sig, 'decision': 'approve'})
+    assert access(lf, obj, requestId=req['requestId'])[1]['content'] == 's3cret'
+
+
+def test_notify_mentions_verified_recipient(lf):
+    _, created = create(lf, 'o@example.com', recipientEmail='r@example.com', notifyOnView=True)
+    obj = created['object']
+    _, data, code, _ = send_verification(lf, obj, 'r@example.com')
+    access(lf, obj, recipientRequestId=data['requestId'], recipientCode=code)
+    assert 'verified recipient' in lf.ses_client.send_email.call_args.kwargs['Message']['Body']['Text']['Data']
+
+
+def test_recipient_send_failure_looks_like_success(lf, monkeypatch):
+    monkeypatch.setattr(lf, 'RESEND_INTERVAL_SECONDS', 0)
+    lf.ses_client.send_email.side_effect = Exception('SES down')
+    obj = recipient_secret(lf)['object']
+    right = call(lf, 'POST', '/api/recipient-verifications', {'token': obj['token'], 'secret': obj['accessSecret'], 'email': 'r@example.com'})
+    wrong = call(lf, 'POST', '/api/recipient-verifications', {'token': obj['token'], 'secret': obj['accessSecret'], 'email': 'x@example.com'})
+    assert right[0]['statusCode'] == wrong[0]['statusCode'] == 202
+
+
+def test_recipient_send_takes_fixed_minimum_time(lf, monkeypatch):
+    slept = []
+    monkeypatch.setattr(lf, 'RECIPIENT_SEND_MIN_SECONDS', 1.5)
+    monkeypatch.setattr(lf.time, 'sleep', slept.append)
+    send_verification(lf, recipient_secret(lf)['object'], 'x@example.com')
+    assert slept and 0 < slept[0] <= 1.5
+
+
+def test_recipient_change_revokes_codes_sent_to_old_address(lf):
+    created = recipient_secret(lf)
+    obj = created['object']
+    _, data, code, _ = send_verification(lf, obj, 'r@example.com')
+    update(lf, 'o@example.com', owned_key(lf, 'o@example.com', obj['token'])['s3_key'], recipientEmail='new@example.com')
+    assert access(lf, obj, recipientRequestId=data['requestId'], recipientCode=code)[0]['statusCode'] == 403
+
+
+def test_recipient_decoy_request_code_never_unlocks(lf):
+    obj = recipient_secret(lf)['object']
+    _, data, _, _ = send_verification(lf, obj, 'x@example.com')
+    record = lf.get_auth_record('recipient', data['requestId'])
+    assert access(lf, obj, recipientRequestId=data['requestId'], recipientCode=record['code'])[0]['statusCode'] == 403
+
+
+def test_recipient_request_allows_three_code_attempts(lf):
+    obj = recipient_secret(lf)['object']
+    _, data, code, _ = send_verification(lf, obj, 'r@example.com')
+    for _ in range(lf.RECIPIENT_CODE_ATTEMPTS):
+        access(lf, obj, recipientRequestId=data['requestId'], recipientCode=other_code(code))
+    assert access(lf, obj, recipientRequestId=data['requestId'], recipientCode=code)[0]['statusCode'] == 403
+
+
+@pytest.mark.parametrize('address', ['bob+work@example.com', 'josé@example.com'])
+def test_recipient_accepts_plus_and_unicode_addresses(lf, address):
+    response, created = create(lf, 'o@example.com', recipientEmail=address, notifyOnView=False, content='s3cret')
+    assert response['statusCode'] == 201
+    _, data, code, _ = send_verification(lf, created['object'], address.upper())
+    assert access(lf, created['object'], recipientRequestId=data['requestId'], recipientCode=code)[1]['content'] == 's3cret'
+
+
+def test_recipient_typed_garbage_is_a_quiet_mismatch(lf):
+    response, _, _, _ = send_verification(lf, recipient_secret(lf)['object'], 'not an address+')
+    assert response['statusCode'] == 202
