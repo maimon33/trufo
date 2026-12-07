@@ -20,6 +20,8 @@ export interface Secret {
   preview: string
   created: number     // unix ms
   one_time: boolean
+  view_seconds?: number | null
+  hold_to_view?: boolean
   access_count: number
   access_url: string
   s3_key: string
@@ -50,6 +52,15 @@ export interface AccessResult {
   totpQR?: string
   status?: 'pending'
   warning?: string
+  viewSeconds?: number | null
+  holdToView?: boolean
+}
+
+export interface PeekResult {
+  oneTime: boolean
+  viewSeconds: number | null
+  holdToView: boolean
+  requiresCheck: boolean
 }
 
 export interface RecipientProof {
@@ -76,4 +87,6 @@ export interface SecretUpdate {
   requireApproval?: boolean
   recipientEmail?: string
   maxFailedAttempts?: number
+  viewSeconds?: number
+  holdToView?: boolean
 }

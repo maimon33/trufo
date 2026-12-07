@@ -608,6 +608,26 @@ def set_max_failed_attempts(obj: Dict[str, Any], body: Dict[str, Any]) -> Option
         obj.pop('maxFailedAttempts', None)
     return None
 
+
+VIEW_SECONDS_CHOICES = (10, 30, 60, 300)
+
+
+def set_view_options(obj: Dict[str, Any], body: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Apply body['viewSeconds'] (one-time only, 0/None = off) and body['holdToView']."""
+    if 'viewSeconds' in body:
+        value = body['viewSeconds']
+        if value in (0, None) and not isinstance(value, bool):
+            obj.pop('viewSeconds', None)
+        elif isinstance(value, int) and not isinstance(value, bool) and value in VIEW_SECONDS_CHOICES:
+            obj['viewSeconds'] = value
+        else:
+            return cors_response(400, {'error': 'Hide after must be 10, 30, 60 or 300 seconds'})
+    if 'holdToView' in body:
+        obj['holdToView'] = bool(body['holdToView'])
+    if not obj.get('oneTimeAccess'):
+        obj.pop('viewSeconds', None)
+    return None
+
 def fail_count(token: str) -> int:
     return len(list_all(f'fails/{token}/')['Contents'])
 
@@ -1139,6 +1159,8 @@ def list_user_secrets(body: Dict[str, Any]) -> Dict[str, Any]:
                         'preview': preview,
                         'created': obj_created,
                         'one_time': obj_data.get('oneTimeAccess', False),
+                        'view_seconds': obj_data.get('viewSeconds'),
+                        'hold_to_view': obj_data.get('holdToView', False),
                         'access_count': obj_data.get('hitCount', 0),
                         'access_url': f"{get_base_url()}/access/{obj_token}#secret={obj_access_secret}",
                         's3_key': obj['Key'],
@@ -1257,7 +1279,7 @@ def create_object(body: Dict[str, Any]) -> Dict[str, Any]:
         'oneTimeAccess': body.get('oneTimeAccess', False),
     }
     totp_setup = apply_security(object_data, requested_security(body, security_flags({})))
-    recipient_error = set_recipient(object_data, body) or set_max_failed_attempts(object_data, body)
+    recipient_error = set_recipient(object_data, body) or set_max_failed_attempts(object_data, body) or set_view_options(object_data, body)
     if recipient_error:
         return recipient_error
 
@@ -1300,6 +1322,8 @@ def create_object(body: Dict[str, Any]) -> Dict[str, Any]:
                 'requireApproval': object_data['requireApproval'],
                 'recipientHint': mask_email(recipient_email(object_data)) if object_data.get('recipientEmail') else None,
                 'oneTimeAccess': body.get('oneTimeAccess', False),
+                'viewSeconds': object_data.get('viewSeconds'),
+                'holdToView': object_data.get('holdToView', False),
                 'hitCount': 0,
                 'createdAt': object_data['createdAt'],
                 'ttl': ttl
@@ -1594,6 +1618,12 @@ def get_object(query_params: Dict[str, Any]) -> Dict[str, Any]:
 
         flags = security_flags(object_data)
         one_time = object_data.get('oneTimeAccess', False)
+        if query_params.get('peek') == 'true':
+            return cors_response(200, {'oneTime': one_time, 'viewSeconds': object_data.get('viewSeconds'),
+                                       'holdToView': object_data.get('holdToView', False),
+                                       'requiresCheck': flags['totp'] or flags['approval'] or flags['recipient']})
+        if query_params.get('raw') == 'true' and object_data.get('holdToView'):
+            return cors_response(403, {'error': 'This secret can only be viewed in the browser'})
         notify_owner = flags['notify'] and object_data['ownerEmail'] != 'anonymous@trufo.local'
 
         # With both checks, the TOTP code is verified when the approval request is made.
@@ -1682,7 +1712,9 @@ def get_object(query_params: Dict[str, Any]) -> Dict[str, Any]:
             'type': object_data['type'],
             'content': response_content,
             'hits': object_data['hitCount'],
-            'oneTimeAccess': object_data.get('oneTimeAccess', False)
+            'oneTimeAccess': object_data.get('oneTimeAccess', False),
+            'viewSeconds': object_data.get('viewSeconds'),
+            'holdToView': object_data.get('holdToView', False),
         }
         if object_data.get('oneTimeAccess', False):
             response_body['warning'] = 'This secret has been permanently deleted. It will never be shown again.'
@@ -2052,7 +2084,7 @@ def update_object(body: Dict[str, Any]) -> Dict[str, Any]:
             obj_data['oneTimeAccess'] = bool(body['oneTimeAccess'])
 
         security = apply_security(obj_data, requested_security(body, security_flags(obj_data)))
-        recipient_error = set_recipient(obj_data, body) or set_max_failed_attempts(obj_data, body)
+        recipient_error = set_recipient(obj_data, body) or set_max_failed_attempts(obj_data, body) or set_view_options(obj_data, body)
         if recipient_error:
             return recipient_error
 

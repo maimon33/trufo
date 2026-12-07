@@ -1,4 +1,4 @@
-import type { Secret, CreateResult, AccessResult, AccessRequest, SecretUpdate, SecurityFlags, RecipientProof } from '../types'
+import type { Secret, CreateResult, AccessResult, AccessRequest, SecretUpdate, SecurityFlags, RecipientProof, PeekResult } from '../types'
 
 const API_BASE = import.meta.env.VITE_API_URL || ''
 
@@ -70,6 +70,8 @@ export const api = {
     oneTimeAccess: boolean
     recipientEmail?: string
     maxFailedAttempts?: number
+    viewSeconds?: number
+    holdToView?: boolean
   }) =>
     request<{
       success: boolean
@@ -88,6 +90,9 @@ export const api = {
     if (requestId) params.set('requestId', requestId)
     return request<AccessResult>(`/api/objects?${params}`)
   },
+
+  peekObject: (token: string, secret: string) =>
+    request<PeekResult>(`/api/objects?${new URLSearchParams({ token, secret, peek: 'true' })}`),
 
   requestAccess: (token: string, secret: string, totpCode?: string, recipient?: RecipientProof) =>
     request<{ requestId: string; expires: number }>('/api/access-requests', {

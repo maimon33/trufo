@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import Layout from '../components/Layout'
 import TotpSetup from '../components/TotpSetup'
 import SecurityOptions from '../components/SecurityOptions'
+import HideAfter from '../components/HideAfter'
 import { useAuth } from '../context/AuthContext'
 import { api } from '../lib/api'
 import type { CreateResult, SecurityFlags } from '../types'
@@ -31,6 +32,8 @@ export default function Create() {
   const [recipient, setRecipient] = useState('')
   const [maxFailed, setMaxFailed] = useState(0)
   const [oneTime, setOneTime] = useState(false)
+  const [viewSeconds, setViewSeconds] = useState(0)
+  const [holdToView, setHoldToView] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [result, setResult] = useState<(CreateResult & { accessSecret: string }) | null>(null)
@@ -39,7 +42,7 @@ export default function Create() {
 
   const reset = () => {
     setName(''); setContent(''); setResult(null); setTotpInfo(null)
-    setType('string'); setSecurity(NO_CHECKS); setRecipient(''); setMaxFailed(0); setOneTime(false); setTtlHours(24)
+    setType('string'); setSecurity(NO_CHECKS); setRecipient(''); setMaxFailed(0); setOneTime(false); setViewSeconds(0); setHoldToView(false); setTtlHours(24)
     setError(''); setCopied(false)
   }
 
@@ -65,6 +68,8 @@ export default function Create() {
         oneTimeAccess: oneTime,
         ...(recipient.trim() && { recipientEmail: recipient.trim() }),
         ...(maxFailed > 0 && { maxFailedAttempts: maxFailed }),
+        ...(oneTime && viewSeconds > 0 && { viewSeconds }),
+        ...(holdToView && { holdToView }),
       })
 
       setResult(res.object)
@@ -253,7 +258,8 @@ export default function Create() {
               <span className="toggle-slider" />
             </label>
           </div>
-          <SecurityOptions value={security} onChange={setSecurity} recipient={recipient} onRecipientChange={setRecipient} maxFailed={maxFailed} onMaxFailedChange={setMaxFailed} />
+          {oneTime && <HideAfter value={viewSeconds} onChange={setViewSeconds} />}
+          <SecurityOptions value={security} onChange={setSecurity} recipient={recipient} onRecipientChange={setRecipient} maxFailed={maxFailed} onMaxFailedChange={setMaxFailed} holdToView={holdToView} onHoldToViewChange={setHoldToView} />
         </div>
 
         {error && <div className="alert alert-error">{error}</div>}
