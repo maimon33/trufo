@@ -49,6 +49,7 @@ export default function Access() {
   const [approvalNext, setApprovalNext] = useState(false)
   const [reveal, setReveal] = useState<PeekResult | null>(null)
   const [expired, setExpired] = useState(false)
+  const [peekFailed, setPeekFailed] = useState(false)
   const requestKey = `trufo-approval-${token}`
   // The "Open secret" button in the verification email carries a one-use proof in the fragment.
   const linkProof = useRef<RecipientProof | null>(
@@ -133,18 +134,23 @@ export default function Access() {
     }
   }
 
-  useEffect(() => {
-    const start = async () => {
-      if (token && secret && !linkProof.current) {
-        try {
-          const peek = await api.peekObject(token, secret)
-          if (peek.oneTime && !peek.requiresCheck) { setReveal(peek); setLoading(false); return }
-        } catch { /* fall through to a normal load, which reports the error */ }
+  const start = async () => {
+    if (token && secret && !linkProof.current) {
+      setLoading(true); setError(''); setPeekFailed(false)
+      try {
+        const peek = await api.peekObject(token, secret)
+        if (peek.oneTime && !peek.requiresCheck) { setReveal(peek); setLoading(false); return }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Could not load secret')
+        setPeekFailed(true)
+        setLoading(false)
+        return
       }
-      load(undefined, false, linkProof.current ?? undefined)
     }
-    start()
-  }, [token]) // eslint-disable-line react-hooks/exhaustive-deps
+    load(undefined, false, linkProof.current ?? undefined)
+  }
+
+  useEffect(() => { start() }, [token]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (approval !== 'pending') return
@@ -210,6 +216,8 @@ export default function Access() {
         {error && !loading && !recipientHint && (
           <div className="alert alert-error">{error}</div>
         )}
+
+        {peekFailed && !loading && <button className="btn btn-secondary" style={{ marginBottom: '0.75rem' }} onClick={start}>Try again</button>}
 
         {recipientHint && approval === 'none' && !result && !loading && (
           <RecipientVerify
