@@ -34,6 +34,22 @@
 - API CORS allows only `get_base_url()`; the Chrome extension relies on its `host_permissions` instead. PWA static files still send `*`.
 - Old auto-created `/aws/lambda/...` log groups (no retention) are not managed by the stack.
 
+## Open items
+- Planned features (each needs its own short design): one-time view window (seconds/minutes, browser wipes value), status endpoint + adaptive polling so revoked/expired secrets vanish from open pages ("secret is no longer visible"), passphrase flag.
+- Recipient verification minors (deferred from review):
+  - Throttled send with TOTP on still spends a backup code.
+  - Approval + recipient: a pending-request 429 consumes the recipient proof.
+  - Approval expiry gives the viewer no notice.
+  - Edit screen: "Verify their email" ticked with an empty field saves nothing, silently.
+  - Wrong recipient codes feed the per-token lockout, so anyone with the link can lock out the real recipient for 15 min.
+  - A matching address can be sent one email per minute for the whole TTL.
+- Self-destruct minors (deferred from review):
+  - Turning self-destruct off and on keeps the old count.
+  - A correct read racing the self-destruct can write the deleted payload back (owner list shows it; the link stays dead).
+  - A wrong guess racing the deletion can leave orphan `fails/` markers (no lifecycle rule on `fails/`).
+  - `maxFailedAttempts` sent for a secret with no code check is accepted and silently dropped.
+  - Simultaneous final guesses can each email the owner "deleted".
+
 ## Session Log
 
 ### 2026-12-07 — Self-destruct after failed attempts (branch `feat/self-destruct`, stacked on `feat/recipient-verification` / PR #20)
