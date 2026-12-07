@@ -35,7 +35,7 @@
 - Old auto-created `/aws/lambda/...` log groups (no retention) are not managed by the stack.
 
 ## Open items
-- Planned features (each needs its own short design): one-time view window (seconds/minutes, browser wipes value), status endpoint + adaptive polling so revoked/expired secrets vanish from open pages ("secret is no longer visible"), passphrase flag.
+- Planned features (each needs its own short design): status endpoint + adaptive polling so revoked/expired secrets vanish from open pages ("secret is no longer visible"), passphrase flag.
 - Recipient verification minors (deferred from review):
   - Throttled send with TOTP on still spends a backup code.
   - Approval + recipient: a pending-request 429 consumes the recipient proof.
@@ -51,6 +51,10 @@
   - Simultaneous final guesses can each email the owner "deleted".
 
 ## Session Log
+
+### 2026-12-07 — View window and hold-to-view (branch `feat/view-window`)
+- One-time secrets: owner "Hide after" 10s/30s/1m/5m; Access page Reveal step (via non-consuming `peek=true`), countdown, then the value is wiped. Any secret: "Hold to view" in Advanced security (masked until held, no copy/share, raw link refused). See CLAUDE.md auth model.
+- New PWA components `HideAfter.tsx`, `SecretValue.tsx`.
 
 ### 2026-12-07 — Self-destruct after failed attempts (branch `feat/self-destruct`, stacked on `feat/recipient-verification` / PR #20)
 - Per-secret `maxFailedAttempts` (see CLAUDE.md auth model); lifetime count via `fails/{token}/` markers; list-secrets returns `max_failed_attempts` / `failed_attempts`; report knows `self_destruct` emails.
