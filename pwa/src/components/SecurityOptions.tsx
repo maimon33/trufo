@@ -8,7 +8,7 @@ const CHECKS: { key: 'requireTotp' | 'requireApproval'; label: string }[] = [
 
 const SELF_DESTRUCT = [0, 3, 5, 10]
 
-export default function SecurityOptions({ value, onChange, hints = {}, recipient, onRecipientChange, maxFailed = 0, onMaxFailedChange }: {
+export default function SecurityOptions({ value, onChange, hints = {}, recipient, onRecipientChange, maxFailed = 0, onMaxFailedChange, holdToView = false, onHoldToViewChange }: {
   value: SecurityFlags
   onChange: (next: SecurityFlags) => void
   hints?: Partial<Record<keyof SecurityFlags, string>>
@@ -16,12 +16,14 @@ export default function SecurityOptions({ value, onChange, hints = {}, recipient
   onRecipientChange?: (next: string) => void
   maxFailed?: number
   onMaxFailedChange?: (next: number) => void
+  holdToView?: boolean
+  onHoldToViewChange?: (next: boolean) => void
 }) {
   const set = (key: keyof SecurityFlags, on: boolean) => onChange({ ...value, [key]: on })
   const [verifyEmail, setVerifyEmail] = useState(!!recipient)
   useEffect(() => { if (recipient) setVerifyEmail(true) }, [recipient])
   const none = !value.requireTotp && !value.requireApproval && !verifyEmail
-  const [open, setOpen] = useState(!none || maxFailed > 0)
+  const [open, setOpen] = useState(!none || maxFailed > 0 || holdToView)
   useEffect(() => { if (!none) setOpen(true) }, [none])
 
   return (
@@ -80,6 +82,15 @@ export default function SecurityOptions({ value, onChange, hints = {}, recipient
               ))}
             </div>
             <div className="toggle-row-sub" style={{ marginTop: '0.4rem' }}>Wrong authenticator or email codes, counted over the secret's life</div>
+          </div>
+        )}
+        {onHoldToViewChange && (
+          <div style={{ marginTop: '0.75rem' }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.88rem' }}>
+              <input type="checkbox" checked={holdToView} onChange={e => onHoldToViewChange(e.target.checked)} />
+              Hold to view
+            </label>
+            <div className="toggle-row-sub" style={{ marginTop: '0.4rem' }}>Value stays blurred until the viewer holds it. Disables copy and makes viewing harder for them.</div>
           </div>
         )}
       </details>

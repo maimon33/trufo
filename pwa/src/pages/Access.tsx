@@ -1,8 +1,9 @@
 import { useState, useEffect, useRef } from 'react'
 import { useParams, useSearchParams, Link } from 'react-router-dom'
 import { api, ApiError } from '../lib/api'
-import type { AccessResult, RecipientProof } from '../types'
+import type { AccessResult, PeekResult, RecipientProof } from '../types'
 import RecipientVerify from '../components/RecipientVerify'
+import SecretValue from '../components/SecretValue'
 
 const CODE_PATTERN = /^(\d{6}|[A-Z0-9]{4}-?[A-Z0-9]{4})$/
 
@@ -46,6 +47,8 @@ export default function Access() {
   const [recipientHint, setRecipientHint] = useState<string | null>(null)
   const [recipientRequestId, setRecipientRequestId] = useState('')
   const [approvalNext, setApprovalNext] = useState(false)
+  const [reveal, setReveal] = useState<PeekResult | null>(null)
+  const [expired, setExpired] = useState(false)
   const requestKey = `trufo-approval-${token}`
   // The "Open secret" button in the verification email carries a one-use proof in the fragment.
   const linkProof = useRef<RecipientProof | null>(
@@ -130,7 +133,18 @@ export default function Access() {
     }
   }
 
-  useEffect(() => { load(undefined, false, linkProof.current ?? undefined) }, [token]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const start = async () => {
+      if (token && secret && !linkProof.current) {
+        try {
+          const peek = await api.peekObject(token, secret)
+          if (peek.oneTime && !peek.requiresCheck) { setReveal(peek); setLoading(false); return }
+        } catch { /* fall through to a normal load, which reports the error */ }
+      }
+      load(undefined, false, linkProof.current ?? undefined)
+    }
+    start()
+  }, [token]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (approval !== 'pending') return
@@ -181,6 +195,17 @@ export default function Access() {
             Loading…
           </div>
         )}
+
+        {reveal && !result && !expired && !loading && (
+          <>
+            <p style={{ fontSize: '0.88rem', color: 'var(--text-muted)', marginBottom: '1rem', textAlign: 'center' }}>
+              This secret can be viewed once{reveal.viewSeconds ? ` and will show for ${reveal.viewSeconds < 60 ? `${reveal.viewSeconds} seconds` : `${reveal.viewSeconds / 60} minute${reveal.viewSeconds > 60 ? 's' : ''}`}` : ''}.
+            </p>
+            <button className="btn btn-primary" onClick={() => { setReveal(null); load() }}>Reveal</button>
+          </>
+        )}
+
+        {expired && <div className="alert alert-info">Time's up. This secret is gone.</div>}
 
         {error && !loading && !recipientHint && (
           <div className="alert alert-error">{error}</div>
@@ -241,19 +266,10 @@ export default function Access() {
 
         {result && !loading && (
           <>
-            {result.warning && <div className="alert alert-error">⚠️ {result.warning} Copy it now.</div>}
-            <div style={{ marginBottom: '1rem' }}>
-              <div className="form-label" style={{ marginBottom: '0.5rem' }}>Content</div>
-              {result.type === 'string' ? (
-                <div className="content-value">{String(result.content)}</div>
-              ) : (
-                <div className={`bool-display ${result.content ? 'bool-true' : 'bool-false'}`}>
-                  {result.content ? 'TRUE' : 'FALSE'}
-                </div>
-              )}
-            </div>
+            {result.warning && <div className="alert alert-error">⚠️ {result.warning}{result.holdToView ? '' : ' Copy it now.'}</div>}
+            <SecretValue result={result} onExpired={() => { setResult(null); setExpired(true) }} />
 
-            <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.75rem' }}>
+            {!result.holdToView && <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.75rem' }}>
               <button className="btn btn-secondary" style={{ flex: 1 }} onClick={handleCopy}>
                 {copied ? '✓ Copied' : 'Copy'}
               </button>
@@ -262,7 +278,7 @@ export default function Access() {
                   ↗ Share
                 </button>
               )}
-            </div>
+            </div>}
 
             <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', textAlign: 'center' }}>
               {result.hits} view{result.hits !== 1 ? 's' : ''}

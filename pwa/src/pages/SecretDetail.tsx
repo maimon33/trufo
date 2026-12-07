@@ -3,6 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom'
 import Layout from '../components/Layout'
 import TotpSetup from '../components/TotpSetup'
 import SecurityOptions from '../components/SecurityOptions'
+import HideAfter from '../components/HideAfter'
 import { useAuth } from '../context/AuthContext'
 import { api } from '../lib/api'
 import type { Secret, SecretUpdate, SecurityFlags } from '../types'
@@ -28,6 +29,8 @@ export default function SecretDetail() {
   const [security, setSecurity] = useState<SecurityFlags>({ notifyOnView: false, requireTotp: false, requireApproval: false })
   const [recipient, setRecipient] = useState('')
   const [maxFailed, setMaxFailed] = useState(0)
+  const [viewSeconds, setViewSeconds] = useState(0)
+  const [holdToView, setHoldToView] = useState(false)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [codes, setCodes] = useState<string[] | null>(null)
@@ -42,7 +45,7 @@ export default function SecretDetail() {
       const found = listed.secrets.find(item => item.token === token)
       if (!found) { setError('Secret not found or has expired'); return }
       setSecret(found)
-      setName(found.name); setOneTime(found.one_time); setSecurity({ notifyOnView: found.notify_on_view, requireTotp: found.require_totp, requireApproval: found.require_approval }); setRecipient(found.recipient_email ?? ''); setMaxFailed(found.max_failed_attempts ?? 0); setTtlHours(0)
+      setName(found.name); setOneTime(found.one_time); setSecurity({ notifyOnView: found.notify_on_view, requireTotp: found.require_totp, requireApproval: found.require_approval }); setRecipient(found.recipient_email ?? ''); setMaxFailed(found.max_failed_attempts ?? 0); setViewSeconds(found.view_seconds ?? 0); setHoldToView(!!found.hold_to_view); setTtlHours(0)
       const result = await api.getObjectContent(auth.email, auth.session, found.s3_key)
       setContent(result.content)
     } catch (err) {
@@ -70,6 +73,8 @@ export default function SecretDetail() {
     if (security.requireApproval !== secret.require_approval) fields.requireApproval = security.requireApproval
     if (recipient.trim() !== (secret.recipient_email ?? '')) fields.recipientEmail = recipient.trim()
     if (maxFailed !== (secret.max_failed_attempts ?? 0)) fields.maxFailedAttempts = maxFailed
+    if (viewSeconds !== (secret.view_seconds ?? 0)) fields.viewSeconds = viewSeconds
+    if (holdToView !== !!secret.hold_to_view) fields.holdToView = holdToView
     try {
       const res = await api.updateObject(auth.email, auth.session, secret.s3_key, fields)
       setCodes(res.security?.recoveryCodes ?? null)
@@ -114,9 +119,10 @@ export default function SecretDetail() {
           <div><div className="toggle-row-label">One-time access</div><div className="toggle-row-sub">Delete after first view</div></div>
           <label className="toggle"><input type="checkbox" checked={oneTime} onChange={e => setOneTime(e.target.checked)} /><span className="toggle-slider" /></label>
         </div>
+        {oneTime && <HideAfter value={viewSeconds} onChange={setViewSeconds} />}
         <SecurityOptions value={security} onChange={setSecurity} hints={{
           requireTotp: security.requireTotp === secret.require_totp ? undefined : secret.require_totp ? 'The current authenticator key will stop working' : 'A new authenticator key is created on save',
-        }} recipient={recipient} onRecipientChange={setRecipient} maxFailed={maxFailed} onMaxFailedChange={setMaxFailed} />
+        }} recipient={recipient} onRecipientChange={setRecipient} maxFailed={maxFailed} onMaxFailedChange={setMaxFailed} holdToView={holdToView} onHoldToViewChange={setHoldToView} />
         <button className="btn btn-primary" style={{ marginTop: '0.75rem' }} onClick={save} disabled={saving || !name.trim() || (secret.type === 'string' && !(content as string).trim())}>{saving ? 'Saving…' : 'Save changes'}</button>
       </div>
       {secret.require_totp && secret.totp_secret && secret.totp_qr && <div className="card">
