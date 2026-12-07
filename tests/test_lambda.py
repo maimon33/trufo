@@ -723,3 +723,45 @@ def test_self_destruct_correct_code_releases_its_reservation(lf):
     created = totp_secret(lf, 3)
     access(lf, created['object'], totpCode=created['security']['recoveryCodes'][0])
     assert lf.fail_count(created['object']['token']) == 0
+
+
+def test_peek_does_not_consume(lf):
+    _, created = create(lf, 'o@example.com', content='s3cret', oneTimeAccess=True, viewSeconds=10)
+    obj = created['object']
+    resp, data = access(lf, obj, peek='true')
+    assert resp['statusCode'] == 200 and data == {'oneTime': True, 'viewSeconds': 10, 'holdToView': False, 'requiresCheck': False}
+    resp, data = access(lf, obj)
+    assert data['content'] == 's3cret' and data['viewSeconds'] == 10
+
+
+def test_peek_reports_checks(lf):
+    obj = totp_secret(lf, 3)['object']
+    assert access(lf, obj, peek='true')[1]['requiresCheck'] is True
+
+
+def test_peek_requires_valid_link(lf):
+    _, created = create(lf, 'o@example.com', content='s3cret')
+    obj = dict(created['object'], accessSecret='0' * 64)
+    assert access(lf, obj, peek='true')[0]['statusCode'] == 403
+
+
+@pytest.mark.parametrize('bad', [5, True, 'x', -10])
+def test_view_seconds_rejects_invalid(lf, bad):
+    assert create(lf, 'o@example.com', oneTimeAccess=True, viewSeconds=bad)[0]['statusCode'] == 400
+
+
+def test_view_seconds_dropped_without_one_time(lf):
+    _, created = create(lf, 'o@example.com', oneTimeAccess=True, viewSeconds=30)
+    listed = owned_key(lf, 'o@example.com', created['object']['token'])
+    assert listed['view_seconds'] == 30
+    update(lf, 'o@example.com', listed['s3_key'], oneTimeAccess=False)
+    assert owned_key(lf, 'o@example.com', created['object']['token'])['view_seconds'] is None
+
+
+def test_raw_refused_for_hold_to_view(lf):
+    created = totp_secret(lf, 3, holdToView=True)
+    obj = created['object']
+    code = created['security']['recoveryCodes'][0]
+    resp, _ = access(lf, obj, raw='true', totpCode=code)
+    assert resp['statusCode'] == 403 and lf.fail_count(obj['token']) == 0
+    assert access(lf, obj, totpCode=code)[1]['holdToView'] is True
