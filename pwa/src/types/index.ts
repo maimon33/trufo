@@ -14,6 +14,8 @@ export interface Secret {
   require_totp: boolean
   require_approval: boolean
   recipient_email?: string | null
+  max_failed_attempts?: number | null
+  failed_attempts?: number
   ttl: number         // unix ms
   preview: string
   created: number     // unix ms
@@ -73,4 +75,5 @@ export interface SecretUpdate {
   requireTotp?: boolean
   requireApproval?: boolean
   recipientEmail?: string
+  maxFailedAttempts?: number
 }

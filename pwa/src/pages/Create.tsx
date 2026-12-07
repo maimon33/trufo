@@ -29,6 +29,7 @@ export default function Create() {
   const [ttlHours, setTtlHours] = useState(24)
   const [security, setSecurity] = useState<SecurityFlags>(NO_CHECKS)
   const [recipient, setRecipient] = useState('')
+  const [maxFailed, setMaxFailed] = useState(0)
   const [oneTime, setOneTime] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
@@ -38,7 +39,7 @@ export default function Create() {
 
   const reset = () => {
     setName(''); setContent(''); setResult(null); setTotpInfo(null)
-    setType('string'); setSecurity(NO_CHECKS); setRecipient(''); setOneTime(false); setTtlHours(24)
+    setType('string'); setSecurity(NO_CHECKS); setRecipient(''); setMaxFailed(0); setOneTime(false); setTtlHours(24)
     setError(''); setCopied(false)
   }
 
@@ -63,6 +64,7 @@ export default function Create() {
         ...security,
         oneTimeAccess: oneTime,
         ...(recipient.trim() && { recipientEmail: recipient.trim() }),
+        ...(maxFailed > 0 && { maxFailedAttempts: maxFailed }),
       })
 
       setResult(res.object)
@@ -251,7 +253,7 @@ export default function Create() {
               <span className="toggle-slider" />
             </label>
           </div>
-          <SecurityOptions value={security} onChange={setSecurity} recipient={recipient} onRecipientChange={setRecipient} />
+          <SecurityOptions value={security} onChange={setSecurity} recipient={recipient} onRecipientChange={setRecipient} maxFailed={maxFailed} onMaxFailedChange={setMaxFailed} />
         </div>
 
         {error && <div className="alert alert-error">{error}</div>}

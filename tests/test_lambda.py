@@ -633,3 +633,93 @@ def test_recipient_accepts_plus_and_unicode_addresses(lf, address):
 def test_recipient_typed_garbage_is_a_quiet_mismatch(lf):
     response, _, _, _ = send_verification(lf, recipient_secret(lf)['object'], 'not an address+')
     assert response['statusCode'] == 202
+
+
+def totp_secret(lf, n, **extra):
+    _, created = create(lf, 'o@example.com', requireTotp=True, notifyOnView=False, content='s3cret', maxFailedAttempts=n, **extra)
+    return created
+
+
+def test_self_destruct_after_n_wrong_totp_codes(lf):
+    obj = totp_secret(lf, 3)['object']
+    assert [access(lf, obj, totpCode='000000')[0]['statusCode'] for _ in range(3)] == [403, 403, 410]
+    assert access(lf, obj)[0]['statusCode'] == 404
+    email = lf.ses_client.send_email.call_args.kwargs
+    assert email['Destination']['ToAddresses'] == ['o@example.com'] and 'deleted after 3 failed attempts' in email['Message']['Body']['Text']['Data']
+    assert lf.fail_count(obj['token']) == 0
+
+
+def test_self_destruct_counts_recipient_codes(lf, monkeypatch):
+    monkeypatch.setattr(lf, 'RESEND_INTERVAL_SECONDS', 0)
+    obj = recipient_secret(lf, maxFailedAttempts=3)['object']
+    statuses = []
+    for _ in range(3):
+        _, data, code, _ = send_verification(lf, obj, 'r@example.com')
+        statuses.append(access(lf, obj, recipientRequestId=data['requestId'], recipientCode=other_code(code))[0]['statusCode'])
+    assert statuses == [403, 403, 410]
+
+
+def test_self_destruct_ignores_wrong_address(lf, monkeypatch):
+    monkeypatch.setattr(lf, 'RESEND_INTERVAL_SECONDS', 0)
+    obj = recipient_secret(lf, maxFailedAttempts=3)['object']
+    for _ in range(4):
+        send_verification(lf, obj, 'x@example.com')
+    assert lf.fail_count(obj['token']) == 0
+
+
+def test_self_destruct_below_limit_still_opens(lf):
+    created = totp_secret(lf, 3)
+    access(lf, created['object'], totpCode='000000')
+    assert access(lf, created['object'], totpCode=created['security']['recoveryCodes'][0])[1]['content'] == 's3cret'
+
+
+def test_self_destruct_counts_distinct_markers(lf):
+    obj = totp_secret(lf, 5)['object']
+    for _ in range(2):
+        access(lf, obj, totpCode='000000')
+    assert lf.fail_count(obj['token']) == 2
+
+
+@pytest.mark.parametrize('bad', [4, True, 'x', -1])
+def test_self_destruct_rejects_invalid_values(lf, bad):
+    assert create(lf, 'o@example.com', requireTotp=True, maxFailedAttempts=bad)[0]['statusCode'] == 400
+
+
+def test_self_destruct_cleared_without_code_checks(lf):
+    _, created = create(lf, 'o@example.com', maxFailedAttempts=3)
+    assert owned_key(lf, 'o@example.com', created['object']['token'])['max_failed_attempts'] is None
+
+
+def test_self_destruct_lowered_limit_applies_on_next_failure(lf):
+    obj = totp_secret(lf, 10)['object']
+    for _ in range(4):
+        access(lf, obj, totpCode='000000')
+    listed = owned_key(lf, 'o@example.com', obj['token'])
+    assert listed['failed_attempts'] == 4 and listed['max_failed_attempts'] == 10
+    update(lf, 'o@example.com', listed['s3_key'], maxFailedAttempts=3)
+    assert access(lf, obj)[0]['statusCode'] == 403
+    assert access(lf, obj, totpCode='000000')[0]['statusCode'] == 410
+
+
+def test_delete_paths_remove_fail_markers(lf):
+    obj = totp_secret(lf, 5)['object']
+    access(lf, obj, totpCode='000000')
+    key = owned_key(lf, 'o@example.com', obj['token'])['s3_key']
+    call(lf, 'POST', '/api/delete-object', {'email': 'o@example.com', 'session': lf.generate_owner_session('o@example.com'), 's3Key': key, 'objectId': 'x'})
+    assert lf.fail_count(obj['token']) == 0
+
+
+def test_self_destruct_reserves_attempt_before_checking_code(lf):
+    created = totp_secret(lf, 3)
+    obj = created['object']
+    for i in range(3):  # wrong guesses from a parallel burst, already recorded
+        lf.s3_client.put_object(Bucket='trufo-test', Key=f"fails/{obj['token']}/burst{i}.json", Body=b'{}')
+    response, _ = access(lf, obj, totpCode=created['security']['recoveryCodes'][0])
+    assert response['statusCode'] == 410
+    assert access(lf, obj)[0]['statusCode'] == 404
+
+
+def test_self_destruct_correct_code_releases_its_reservation(lf):
+    created = totp_secret(lf, 3)
+    access(lf, created['object'], totpCode=created['security']['recoveryCodes'][0])
+    assert lf.fail_count(created['object']['token']) == 0
