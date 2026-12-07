@@ -49,6 +49,12 @@
   - A wrong guess racing the deletion can leave orphan `fails/` markers (no lifecycle rule on `fails/`).
   - `maxFailedAttempts` sent for a secret with no code check is accepted and silently dropped.
   - Simultaneous final guesses can each email the owner "deleted".
+- View window / hold-to-view minors (deferred from review):
+  - `holdToView` uses `bool()`, so `"false"` from an API caller turns it on (same as `oneTimeAccess`).
+  - Hold-to-view needs a pointer; keyboard and screen-reader users can't see the value.
+  - Manage page keeps a stale "Hide after" value in the form after one-time is turned off (server drops it).
+  - Needs a real-device check of press-and-hold on iOS/Android.
+  - Viewers on a cached old PWA build don't peek, so one-time secrets open without Reveal until the app updates.
 
 ## Session Log
 
