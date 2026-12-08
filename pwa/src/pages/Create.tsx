@@ -10,7 +10,7 @@ import type { CreateResult, SecurityFlags } from '../types'
 
 type ObjectType = 'string' | 'boolean' | 'toggle'
 
-const NO_CHECKS: SecurityFlags = { notifyOnView: true, requireTotp: false, requireApproval: false }
+const NO_CHECKS: SecurityFlags = { notifyOnView: false, requireTotp: false, requireApproval: false }
 
 const TTL_OPTIONS = [
   { label: '1h',  hours: 1 },
@@ -213,7 +213,7 @@ export default function Create() {
               <button
                 type="button"
                 className={`ttl-btn${boolValue ? ' selected' : ''}`}
-                style={{ flex: 1, color: boolValue ? undefined : undefined }}
+                style={{ flex: 1 }}
                 onClick={() => setBoolValue(true)}
               >
                 True
@@ -221,6 +221,7 @@ export default function Create() {
               <button
                 type="button"
                 className={`ttl-btn${!boolValue ? ' selected' : ''}`}
+                style={{ flex: 1 }}
                 onClick={() => setBoolValue(false)}
               >
                 False
